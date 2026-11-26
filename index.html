@@ -1,0 +1,1369 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Flight deck</title>
+<style>
+/* VOICE work tool for a drone pilot in the field: calm until something is wrong, then loud
+   IDEA a go/no-go flight deck: weather column, airspace scope, checks and traffic board, camera view
+   COLOUR phosphor-on-glass night palette (fixed): green go, amber caution, red no-go, sky = info/demo
+   TYPE B612 (Airbus cockpit face) + B612 Mono for figures
+   LAYOUT wide: weather | scope or camera | checks; Pi 800x480: scope | one scrolling rail; phone: stacked */
+:root{color-scheme:dark;--bg:#050a07;--glass:#07130d;--panel:#0b1a12;--edge:#18382a;--ink:#c8f5dc;--dim:#7ea893;--grn:#3dff8a;--amb:#ffb020;--red:#ff4040;--sky:#8fd3ff}
+*{box-sizing:border-box;min-width:0}
+html,body{height:100%;margin:0}
+body{background:var(--bg);color:var(--ink);font:15px/1.4 "B612",system-ui,sans-serif;display:grid;grid-template-rows:auto minmax(0,1fr);overflow:hidden}
+button{font:inherit;color:inherit}
+header{display:flex;flex-wrap:wrap;align-items:center;gap:6px 12px;padding:6px 14px;border-bottom:1px solid var(--edge);background:var(--glass)}
+h1{font-size:18px;margin:0;line-height:1.1;white-space:nowrap}
+.verdict{font:700 15px "B612 Mono",monospace;padding:6px 12px;border-radius:6px;white-space:nowrap;background:var(--panel);color:var(--dim)}
+.go{--c:var(--grn)}.caution{--c:var(--amb)}.nogo{--c:var(--red)}.check,.demo{--c:var(--sky)}.unk{--c:var(--dim)}
+.verdict.go{background:#0f3d22;color:var(--grn)}.verdict.caution{background:#3a2905;color:var(--amb)}.verdict.nogo{background:#6a0f0f;color:#fff}.verdict.check{background:#0d2238;color:var(--sky)}
+.views{display:flex;border:1px solid var(--edge);border-radius:8px;overflow:hidden}
+.views button{height:36px;padding:0 14px;background:transparent;border:0;color:var(--dim);cursor:pointer;font-size:14px}
+.views button[aria-pressed=true]{background:var(--panel);color:var(--ink);font-weight:700}
+.clk{margin-left:auto;font-family:"B612 Mono",monospace;color:var(--dim);font-size:13px;white-space:nowrap}
+.src{padding:4px 10px;border-radius:99px;font-size:13px;font-weight:700;border:1px solid currentColor;white-space:nowrap}
+.src.live{color:var(--grn)}.src.demo{color:var(--sky)}.src.none,.src.lost{color:var(--amb)}
+button:focus-visible,input:focus-visible,summary:focus-visible{outline:2px solid var(--grn);outline-offset:2px}
+
+main{display:grid;grid-template-columns:minmax(240px,280px) minmax(0,1fr) minmax(280px,330px);grid-template-areas:"wx center side";min-height:0}
+.rail{display:contents}
+.wx{grid-area:wx;border-right:1px solid var(--edge);background:var(--glass);overflow:auto}
+.side{grid-area:side;border-left:1px solid var(--edge);background:var(--glass);overflow:auto;display:flex;flex-direction:column}
+.center{grid-area:center;position:relative;min-height:0;overflow:hidden}
+.sec{padding:10px 14px;border-bottom:1px solid var(--edge)}
+.sec h2{font-size:12px;letter-spacing:.07em;text-transform:uppercase;color:var(--dim);margin:0 0 6px;font-weight:700}
+.sec h2 small{letter-spacing:0;text-transform:none;font-weight:400;float:right}
+
+/* scope */
+.scope{position:absolute;inset:0;background:radial-gradient(circle at 50% 50%,#0a1d13 0%,var(--bg) 70%)}
+.scope canvas{position:absolute;inset:0;width:100%;height:100%;cursor:crosshair;touch-action:manipulation}
+.rng{position:absolute;right:12px;bottom:12px;display:flex;gap:6px;align-items:center}
+.rng button,.btn{background:var(--panel);border:1px solid var(--edge);border-radius:8px;min-width:44px;height:44px;font-weight:700;cursor:pointer}
+.rng button{font-size:18px}
+.rng span{font-family:"B612 Mono",monospace;background:var(--panel);border:1px solid var(--edge);border-radius:8px;padding:10px;font-size:14px;white-space:nowrap}
+.btn{padding:0 14px;font-size:14px}
+
+/* camera */
+.cam{position:absolute;inset:0;background:#000;display:none}
+.cam video,.cam iframe{position:absolute;inset:0;width:100%;height:100%;border:0;object-fit:contain;background:#000}
+.camEmpty{position:absolute;inset:0;display:grid;place-content:center;justify-items:center;gap:12px;text-align:center;padding:24px;color:var(--dim)}
+.camEmpty b{color:var(--ink);font-size:18px}
+.camEmpty p{margin:0;max-width:46ch;font-size:14px}
+.camEmpty .row{display:flex;gap:8px;flex-wrap:wrap;justify-content:center}
+.camBar{position:absolute;left:12px;right:12px;top:12px;display:flex;gap:8px;align-items:flex-start;pointer-events:none}
+.camBar>*{pointer-events:auto}
+.camAlert{flex:1;padding:8px 12px;border-radius:8px;font-weight:700;background:rgba(5,10,7,.78);border:1px solid var(--edge)}
+.camAlert:empty{visibility:hidden}
+.camAlert.caution{color:var(--amb);border-color:var(--amb)}.camAlert.nogo{color:#fff;background:rgba(106,15,15,.9);border-color:var(--red)}
+.camMsg{position:absolute;left:12px;bottom:12px;max-width:min(60%,420px);font-size:13px;color:var(--amb);background:rgba(5,10,7,.8);padding:6px 10px;border-radius:6px}
+.camMsg:empty{display:none}
+main.v-cam .cam,main.v-3d .globe{display:block}
+main.v-cam .scope,main.v-3d .scope{inset:auto 12px 12px auto;width:clamp(170px,30%,280px);height:auto;aspect-ratio:1;border:1px solid var(--edge);border-radius:12px;background:rgba(5,10,7,.88);overflow:hidden;z-index:2}
+main.v-cam .rng,main.v-3d .rng{display:none}
+main.v-cam .camMsg{max-width:calc(100% - 320px)}
+main.v-3d .scope{width:clamp(150px,22%,220px)}
+.globe{position:absolute;inset:0;display:none;background:#050a07}
+#czc{position:absolute;inset:0}
+#czc .cesium-viewer,#czc .cesium-widget,#czc canvas{width:100%;height:100%}
+#czc .cesium-viewer-bottom{left:auto;right:8px;bottom:4px;opacity:.75}
+.gbar{position:absolute;left:12px;top:12px;right:12px;display:flex;flex-wrap:wrap;gap:6px;pointer-events:none}
+.gbar button{pointer-events:auto;background:rgba(11,26,18,.88);border:1px solid var(--edge);border-radius:8px;height:36px;padding:0 10px;font-size:13px;cursor:pointer;color:var(--dim)}
+.gbar button[aria-pressed=true]{color:var(--ink);border-color:var(--grn)}
+.gHud{position:absolute;left:50%;top:58px;transform:translateX(-50%);font:700 14px "B612",sans-serif;color:var(--amb);background:rgba(5,10,7,.75);padding:4px 10px;border-radius:6px}
+.gHud:empty,.gMsg:empty{display:none}
+.gMsg{position:absolute;left:12px;bottom:12px;max-width:min(60%,440px);font-size:13px;color:var(--amb);background:rgba(5,10,7,.85);padding:6px 10px;border-radius:6px}
+.legend{position:absolute;left:12px;bottom:12px;font-size:12px;color:var(--dim);background:rgba(5,10,7,.82);padding:8px 10px;border-radius:8px;line-height:1.5;max-width:300px}
+.gMsg:not(:empty)+.legend{display:none}
+@media(max-width:900px){.gbar{flex-wrap:nowrap;overflow-x:auto;scrollbar-width:none;right:0;padding-right:12px}.gbar button{flex:none;height:32px;font-size:12px;padding:0 8px}}
+.legend i{display:inline-block;width:10px;height:10px;border-radius:2px;margin-right:6px;vertical-align:-1px}
+
+/* side: verdict, checks, traffic */
+.go-box{padding:14px;border-bottom:1px solid var(--edge);background:#0c2016}
+.go-box b{display:block;font:700 26px/1.1 "B612 Mono",monospace;color:var(--c,var(--dim))}
+.go-box p{margin:6px 0 0;font-size:14px;color:var(--ink)}
+.go-box small{display:block;margin-top:4px;color:var(--dim);font-size:12.5px}
+.go-box.caution{background:#2a1d05}.go-box.nogo{background:#3a0a0a}.go-box.check{background:#0b1d2e}
+.ck{display:grid;grid-template-columns:10px minmax(0,1fr) auto;gap:4px 10px;align-items:baseline;padding:6px 0;border-top:1px solid #10261b}
+.ck:first-of-type{border-top:0}
+.dot{width:10px;height:10px;border-radius:50%;background:var(--c);align-self:center}
+.ck strong{font-weight:700;font-size:14px}
+.ck em{font:700 13.5px "B612 Mono",monospace;font-style:normal;text-align:right;color:var(--c)}
+.ck span{grid-column:2/-1;color:var(--dim);font-size:12.5px;margin-top:-2px}
+.alert{padding:12px 14px;border-bottom:1px solid var(--edge);background:#0c2016}
+.alert b{display:block;font-size:16px;color:var(--grn)}
+.alert p{margin:4px 0 0;color:var(--dim);font-size:13.5px}
+.alert.caution{background:#2a1d05}.alert.caution b{color:var(--amb)}
+.alert.warn{background:#3a0a0a;animation:pulse 1s steps(2) infinite}.alert.warn b{color:#fff}.alert.warn p{color:#ffd0d0}
+@keyframes pulse{50%{background:#5c0d0d}}
+.strips{display:grid;gap:6px}
+.strip{display:grid;grid-template-columns:6px minmax(0,1fr) auto;gap:10px;align-items:center;background:var(--panel);border:1px solid var(--edge);border-radius:8px;padding:7px 10px 7px 0;cursor:pointer}
+.strip i{align-self:stretch;border-radius:8px 0 0 8px;background:var(--grn)}
+.strip.lv-caution i{background:var(--amb)}.strip.lv-alert i{background:var(--red)}.strip.lv-alert b{color:#ff8a8a}.strip.lv-caution b{color:var(--amb)}.strip.old{opacity:.55}
+.strip.sel{border-color:var(--grn)}
+.strip b{font-family:"B612 Mono",monospace;font-size:14.5px}
+.strip span{color:var(--dim);font-size:12.5px;display:block}
+.strip em{font-style:normal;font-family:"B612 Mono",monospace;text-align:right;font-size:13.5px;white-space:nowrap}
+.empty,.note{color:var(--dim);font-size:13px;margin:6px 0 0}
+.mi{display:flex;gap:10px;align-items:center;min-height:40px;font-size:14px;cursor:pointer}
+.mi input{width:22px;height:22px;accent-color:var(--grn);flex:none}
+.mi:has(input:checked){color:var(--dim)}
+details{padding:10px 14px}
+summary{cursor:pointer;color:var(--dim);font-size:14px;min-height:28px}
+.form{display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:8px;margin-top:8px}
+.form h3{grid-column:1/-1;margin:8px 0 0;font-size:12px;color:var(--dim);text-transform:uppercase;letter-spacing:.07em}
+.form label{font-size:12.5px;color:var(--dim);display:grid;gap:3px}
+.form input{background:var(--bg);color:var(--ink);border:1px solid var(--edge);border-radius:6px;padding:8px;font:15px "B612 Mono",monospace;width:100%}
+.form .wide{grid-column:1/-1}
+
+/* weather */
+.wind{display:grid;grid-template-columns:86px minmax(0,1fr);gap:12px;align-items:center}
+.wind svg{width:86px;height:86px}
+.big{font:700 30px/1 "B612 Mono",monospace;color:var(--c,var(--ink))}
+.big small{font-size:15px;font-weight:400;color:var(--dim)}
+.kv{color:var(--dim);font-size:13px;margin-top:4px}
+.kv b{color:var(--ink);font-family:"B612 Mono",monospace;font-weight:700}
+.tiles{display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:6px}
+.tile{background:var(--panel);border:1px solid var(--edge);border-radius:8px;padding:7px 9px}
+.tile small{display:block;color:var(--dim);font-size:12px}
+.tile strong{display:block;font:700 15px "B612 Mono",monospace;color:var(--c,var(--ink))}
+.tile span{display:block;color:var(--dim);font-size:12px}
+.hours{width:100%;border-collapse:collapse;font-size:13px}
+.hours td{padding:4px 2px;border-top:1px solid #10261b;font-family:"B612 Mono",monospace}
+.hours td:first-child{font-family:"B612",sans-serif;color:var(--dim)}
+.hours td:last-child{text-align:right}
+.hours .dot{display:inline-block}
+.metar{font:12px/1.35 "B612 Mono",monospace;color:var(--dim);word-break:break-word;margin:6px 0 0}
+.demo-tag{color:var(--sky);font-weight:700}
+
+@media(max-width:1180px){
+  main{grid-template-columns:minmax(0,1fr) minmax(280px,330px);grid-template-areas:"center rail"}
+  .rail{display:flex;flex-direction:column;grid-area:rail;overflow:auto;border-left:1px solid var(--edge);background:var(--glass)}
+  .wx,.side{overflow:visible;border:0;background:none;flex:none}
+  .side{order:1}.wx{order:2;border-top:1px solid var(--edge)}
+  .clk{display:none}.src{margin-left:auto}
+}
+@media(max-width:760px){
+  body{overflow:auto;grid-template-rows:auto auto}
+  main{grid-template-columns:minmax(0,1fr);grid-template-areas:"center" "rail"}
+  .center{height:min(100vw,72svh)}
+  .rail{overflow:visible;border-left:0}
+  main.v-cam .scope{width:130px}
+  main.v-3d .scope{display:none}
+  main.v-cam .camMsg{max-width:calc(100% - 180px)}
+  .legend{display:none}
+}
+@media(max-height:600px){main.v-cam .scope,main.v-3d .scope{width:150px}.legend{display:none}.camEmpty{align-content:start;padding-top:72px}.camEmpty p{font-size:13px}}
+@media(prefers-reduced-motion:reduce){.alert.warn{animation:none}}
+</style>
+</head>
+<body>
+<header>
+  <h1>Flight deck</h1>
+  <span class="verdict" id="verdict" aria-live="polite">CHECKING</span>
+  <div class="views" role="group" aria-label="View">
+    <button id="vScope" aria-pressed="true">Range</button>
+    <button id="v3d" aria-pressed="false">3D</button>
+    <button id="vCam" aria-pressed="false">Camera</button>
+  </div>
+  <span class="clk" id="clk">--:--:-- UTC</span>
+  <span class="src none" id="src">Connecting…</span>
+</header>
+<main id="main">
+  <section class="center" id="center">
+    <div class="cam" id="cam">
+      <video id="vid" playsinline muted autoplay hidden></video>
+      <iframe id="vframe" title="Drone camera stream" allow="autoplay; fullscreen" hidden></iframe>
+      <div class="camEmpty" id="camEmpty">
+        <b>No camera source</b>
+        <p>Plug an HDMI capture dongle into this device and use it here, or point the deck at a stream on the Pi (for example the MediaMTX page <span style="font-family:'B612 Mono',monospace">http://deck.local:8889/drone</span>).</p>
+        <div class="row"><button class="btn" id="camCap">Use capture device</button><button class="btn" id="camSet">Set stream URL</button></div>
+      </div>
+      <div class="camBar"><div class="camAlert" id="camAlert"></div><button class="btn" id="camStop" hidden>Stop</button><button class="btn" id="camFull" aria-label="Full screen">⛶</button></div>
+      <div class="camMsg" id="camMsg"></div>
+    </div>
+    <div class="globe" id="globe">
+      <div id="czc"></div>
+      <div class="gbar" id="gBar">
+        <button data-l="air">Airspace</button><button data-l="grid">LAANC grid</button><button data-l="sua">Special use</button>
+        <button data-l="zone">Your zone</button><button data-l="labels">Labels</button><button id="gVx" title="Stretch heights 3× so low layers separate">Height ×3</button>
+        <button id="gTop">Top-down</button><button id="gReset">Reset view</button>
+      </div>
+      <div class="gHud" id="gHud"></div>
+      <div class="gMsg" id="gMsg" role="status"></div>
+      <div class="legend"><i style="background:#3dff8a"></i>Your zone (0–ceiling AGL)<br><i style="background:#d070ff"></i>Class E floor sheet · Class C<br>
+        <i style="background:#4f8cff"></i>Class B / D<br><i style="background:#ff5a5a"></i>Special use (restricted, MOA…)<br>
+        <i style="background:linear-gradient(90deg,#ff4040,#ffb020,#3dff8a)"></i>LAANC grid: 0 → 400 ft<br>Drag to orbit · scroll / pinch to zoom · Ctrl-drag to tilt</div>
+    </div>
+    <div class="scope" id="scope">
+      <canvas id="cv" aria-label="Radar scope showing nearby aircraft"></canvas>
+      <div class="rng">
+        <button id="rngOut" aria-label="Zoom out">−</button>
+        <span id="rngLbl">10 NM</span>
+        <button id="rngIn" aria-label="Zoom in">+</button>
+      </div>
+    </div>
+  </section>
+  <div class="rail">
+    <aside class="side" aria-label="Go / no-go">
+      <div class="go-box" id="goBox"><b>CHECKING</b><p>Gathering weather, airspace and traffic.</p></div>
+      <div class="alert" id="alert"><b>Scanning…</b><p>Waiting for traffic data.</p></div>
+      <div class="sec"><h2>Automatic checks</h2><div id="checks"></div></div>
+      <div class="sec"><h2>Traffic <small id="trafNote"></small></h2><div class="strips" id="strips"></div>
+        <p class="note">ADS-B only shows equipped aircraft. Keep a visual watch, especially for ag aircraft and helicopters.</p></div>
+      <div class="sec"><h2>Preflight checklist <small><button class="btn" id="ckReset" style="height:28px;min-width:0;padding:0 8px;font-size:12px">Reset</button></small></h2><div id="manual"></div></div>
+      <details>
+        <summary>Site, limits &amp; sources</summary>
+        <div class="form">
+          <h3>Site</h3>
+          <label>Latitude<input id="fLat" inputmode="decimal"></label>
+          <label>Longitude<input id="fLon" inputmode="decimal"></label>
+          <label>Elevation (ft MSL)<input id="fElev" inputmode="numeric"></label>
+          <label>Planned ceiling (ft AGL)<input id="fCeil" inputmode="numeric"></label>
+          <h3>Weather limits (mph)</h3>
+          <label>Wind caution<input id="fWC" inputmode="decimal"></label>
+          <label>Wind no-go<input id="fWN" inputmode="decimal"></label>
+          <label>Gust caution<input id="fGC" inputmode="decimal"></label>
+          <label>Gust no-go<input id="fGN" inputmode="decimal"></label>
+          <h3>Traffic</h3>
+          <label>Alert within (NM)<input id="fAN" inputmode="decimal"></label>
+          <label>Alert below (ft AGL)<input id="fAA" inputmode="numeric"></label>
+          <label>Caution within (NM)<input id="fCN" inputmode="decimal"></label>
+          <label>Caution below (ft AGL)<input id="fCA" inputmode="numeric"></label>
+          <h3>Sources</h3>
+          <label class="wide">Weather station (cloud bases, e.g. KMOD)<input id="fMet" autocapitalize="characters"></label>
+          <label class="wide">ADS-B aircraft.json URL (blank = auto)<input id="fSrc"></label>
+          <label class="wide">Camera stream URL (MediaMTX page, .m3u8 or .mp4)<input id="fVid"></label>
+          <h3>3D view</h3>
+          <label>Imagery<select id="fImg" style="background:var(--bg);color:var(--ink);border:1px solid var(--edge);border-radius:6px;padding:8px;font:15px 'B612',sans-serif"><option value="usgs">USGS aerial (US)</option><option value="esri">Esri World Imagery</option></select></label>
+          <label>Zone radius (NM)<input id="fZone" inputmode="decimal"></label>
+          <label class="wide">Google Map Tiles API key (optional — photoreal 3D buildings)<input id="fGkey" autocomplete="off"></label>
+        </div>
+        <p><button class="btn" id="fSave" style="width:100%">Apply</button></p>
+        <p class="note" id="fMsg" role="status" style="color:var(--amb)"></p>
+        <p class="note">Advisory only. You are PIC: airspace authorization comes from LAANC or FAA DroneZone, and TFRs/NOTAMs still need a check in B4UFLY or your LAANC app.</p>
+      </details>
+    </aside>
+    <aside class="wx" id="wx" aria-label="Weather"></aside>
+  </div>
+</main>
+<script>
+{
+// ===================================================================== config
+const DEF = {lat:37.4947, lon:-120.8466, elev:100, ceil:400, aN:2, aA:1500, cN:5, cA:3000,
+  windC:15, windN:22, gustC:18, gustN:25, metar:'KMOD', src:'', video:'', imagery:'usgs', gkey:'', zoneNm:0.5};
+const FEEDS = ['data/aircraft.json','/tar1090/data/aircraft.json','/skyaware/data/aircraft.json','/dump1090-fa/data/aircraft.json','INTERNET'];
+const feedHref = u => u === 'INTERNET' ? `/api/traffic?lat=${cfg.lat.toFixed(4)}&lon=${cfg.lon.toFixed(4)}&nm=40` : u;
+const RANGES = [1,2,5,10,20,40];
+const MANUAL = [
+  ['bat','Batteries charged, seated and warm'],['prop','Props and airframe inspected'],['rid','Remote ID broadcasting'],
+  ['imu','Compass / IMU — no warnings'],['rtk','RTK connected (FIX)'],['home','Home point and RTH altitude set'],
+  ['auth','LAANC / TFR / NOTAM checked'],['site','Site hazards and people briefed']];
+const store = {get(k){try{return JSON.parse(localStorage.getItem(k)||'null')}catch(e){return null}}, set(k,v){try{localStorage.setItem(k,JSON.stringify(v))}catch(e){}}};
+function loadCfg(s) {
+  const c = {...DEF};
+  if (s && typeof s === 'object') for (const k of Object.keys(DEF)) {
+    if (!(k in s)) continue;
+    if (typeof DEF[k] === 'number') { const n = Number(s[k]); if (isFinite(n)) c[k] = n; }
+    else c[k] = String(s[k] ?? '');
+  }
+  return c;
+}
+let cfg = loadCfg(store.get('deckCfg') || store.get('scopeCfg'));
+
+const $ = id => document.getElementById(id);
+const esc = s => String(s).replace(/[&<>"']/g, c => ({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[c]));
+const r0 = n => Math.round(n);
+const css = getComputedStyle(document.documentElement), C = n => css.getPropertyValue(n).trim();
+const COL = {grn:C('--grn'), amb:C('--amb'), red:C('--red'), dim:C('--dim'), ink:C('--ink'), sky:C('--sky')};
+const reduced = matchMedia('(prefers-reduced-motion: reduce)').matches;
+const RANK = {go:0, unk:1, caution:2, nogo:3};
+const card = b => ['N','NE','E','SE','S','SW','W','NW'][Math.round(b / 45) % 8];
+const tm = ms => new Date(ms).toLocaleTimeString([], {hour:'numeric', minute:'2-digit'});
+const dur = ms => { const m = Math.max(0, Math.round(ms / 60000)); return m >= 60 ? `${Math.floor(m / 60)} h ${m % 60} m` : `${m} min`; };
+const setHTML = (el, html) => { if (el._h !== html) { el.innerHTML = html; el._h = html; } };
+async function getJSON(url, ms = 8000) {
+  const ac = new AbortController(), t = setTimeout(() => ac.abort(), ms);
+  try { const r = await fetch(url, {cache:'no-store', signal:ac.signal}); if (!r.ok) throw new Error('HTTP ' + r.status); return await r.json(); }
+  finally { clearTimeout(t); }
+}
+{ const lk = document.createElement('link'); lk.rel = 'stylesheet';
+  lk.href = 'https://fonts.googleapis.com/css2?family=B612:wght@400;700&family=B612+Mono:wght@400;700&display=swap';
+  document.head.appendChild(lk); }
+
+// ===================================================================== geometry
+function rel(lat, lon) {
+  const dx = (lon - cfg.lon) * 60 * Math.cos(cfg.lat * Math.PI / 180), dy = (lat - cfg.lat) * 60;
+  return {dx, dy, dist: Math.hypot(dx, dy), brg: (Math.atan2(dx, dy) * 180 / Math.PI + 360) % 360};
+}
+function level(p) {
+  if (p.ground) return 'normal';
+  if (p.alt == null) return p.dist <= cfg.cN ? 'caution' : 'normal';
+  const agl = p.alt - cfg.elev;
+  if (p.dist <= cfg.aN && agl <= cfg.aA) return 'alert';
+  if (p.dist <= cfg.cN && agl <= cfg.cA) return 'caution';
+  return 'normal';
+}
+
+// ===================================================================== sun (NOAA-style approximation, ~0.1°)
+function sunElev(ms, lat, lon) {
+  const rad = Math.PI / 180, d = ms / 86400000 + 2440587.5 - 2451545;
+  const g = (357.529 + 0.98560028 * d) * rad, q = 280.459 + 0.98564736 * d;
+  const L = (q + 1.915 * Math.sin(g) + 0.020 * Math.sin(2 * g)) * rad, e = (23.439 - 0.00000036 * d) * rad;
+  const ra = Math.atan2(Math.cos(e) * Math.sin(L), Math.cos(L)), dec = Math.asin(Math.sin(e) * Math.sin(L));
+  const gmst = ((18.697374558 + 24.06570982441908 * d) % 24 + 24) % 24;
+  const H = (gmst * 15 + lon) * rad - ra;
+  return Math.asin(Math.sin(lat * rad) * Math.sin(dec) + Math.cos(lat * rad) * Math.cos(dec) * Math.cos(H)) / rad;
+}
+let sun = null, sunAt = 0;
+function sunInfo() {
+  const now = Date.now();
+  if (sun && now - sunAt < 60000) return sun;
+  const el = sunElev(now, cfg.lat, cfg.lon), next = th => {   // next crossing of threshold th, up or down
+    let prev = el, up = null, down = null;
+    for (let t = now + 120000; t < now + 86400000 * 1.05 && (up == null || down == null); t += 120000) {
+      const v = sunElev(t, cfg.lat, cfg.lon);
+      if (up == null && prev < th && v >= th) up = t;
+      if (down == null && prev >= th && v < th) down = t;
+      prev = v;
+    }
+    return {up, down};
+  };
+  const rs = next(-0.833), cv6 = next(-6);
+  sun = {el, sunrise: rs.up, sunset: rs.down, dawn: cv6.up, dusk: cv6.down}; sunAt = now;
+  return sun;
+}
+
+// ===================================================================== traffic: demo
+function demoPos(s) {
+  const out = [], add = (id, cs, lat, lon, alt, type, cat) => out.push({id, cs, lat, lon, alt, type, cat});
+  let a = s * 0.07, c = [37.528, -120.815];                         // crop duster racetrack 2.5 NM NE
+  add('a1b2c3', 'N4417T', c[0] + 0.006 * Math.sin(a), c[1] + 0.011 * Math.cos(a), 350 + 120 * Math.sin(a * 2), 'AT8T', 'A1');
+  let k = (s % 300) / 300, st = [37.40, -120.70], en = [37.497, -120.858];   // medevac to Emanuel Medical Center
+  add('ad33f0', 'MED12', st[0] + (en[0] - st[0]) * k, st[1] + (en[1] - st[1]) * k, 900 - 600 * k, 'EC35', 'A7');
+  let p = s * 0.02, o = [37.4875, -120.6966];                       // Turlock (O15) pattern, left traffic
+  add('a9c10e', 'N738SP', o[0] + 0.018 * Math.sin(p), o[1] + 0.03 * Math.cos(p), 1100, 'C172', 'A1');
+  let m = (s % 420) / 420, ms = [37.30, -120.55], me = [37.6254, -120.9544];  // Modesto arrival
+  add('a42a77', 'SKW3311', ms[0] + (me[0] - ms[0]) * m, ms[1] + (me[1] - ms[1]) * m, 7000 - 5500 * m, 'E75L', 'A3');
+  let h = (s % 414) / 414, h2 = (s % 381) / 381;                     // airliners overhead
+  add('a0f1d2', 'UAL1185', 37.20 + 0.65 * h, -120.40 - 0.75 * h, 35000, 'B739', 'A3');
+  add('ac81b4', 'SWA2290', 37.90 - 0.60 * h2, -121.10 + 0.55 * h2, 28000, 'B38M', 'A3');
+  return out;
+}
+const demoT0 = performance.now();
+function demoPlanes() {
+  const s = (performance.now() - demoT0) / 1000, a = demoPos(s), b = demoPos(s + 1), c = demoPos(s - 2);
+  return a.map((p, i) => {
+    const r1 = rel(p.lat, p.lon), r2 = rel(b[i].lat, b[i].lon), dx = r2.dx - r1.dx, dy = r2.dy - r1.dy;
+    return {...p, gs: Math.hypot(dx, dy) * 3600, trk: (Math.atan2(dx, dy) * 180 / Math.PI + 360) % 360, vr: (b[i].alt - c[i].alt) * 20, ground: false, age: 0};
+  });
+}
+
+// ===================================================================== traffic: live feed
+let mode = 'none', feedUrl = null, everLive = false, planes = [], trails = new Map(), sel = null;
+let localSeen = false, localLost = false;
+let lastFileNow = 0, lastAdvance = 0, lastMsgs = -1, msgsAt = 0, fails = 0, nextProbe = 0, busy = false, gen = 0, feedSource = '', nextLocalProbe = 0;
+const isNet = () => feedUrl === 'INTERNET' && !cfg.src;
+const altimCorr = () => metar && metar.altim && Date.now() - metar.at < 3 * 3600000 ? (metar.altim - 29.92) * 1000 : 0;
+// Internet traffic: through serve.py when it hosts the page, otherwise straight from the browser
+// (static hosting such as GitHub Pages). Direct calls are throttled per source and back off on errors.
+let netDirect = false, netCache = null;
+const netBlock = {};
+async function directAdsbLol() {
+  const j = await getJSON(`https://api.adsb.lol/v2/point/${cfg.lat.toFixed(4)}/${cfg.lon.toFixed(4)}/40`, 8000);
+  if (!j || !Array.isArray(j.ac)) throw new Error('bad adsb.lol reply');
+  const now = Number(j.now) || Date.now();
+  return {now: now > 1e11 ? now / 1000 : now, aircraft: j.ac, source: 'adsb.lol'};
+}
+async function directOpenSky() {
+  const d = 40 / 60, dl = d / Math.max(0.2, Math.cos(cfg.lat * Math.PI / 180));
+  const q = new URLSearchParams({lamin: cfg.lat - d, lamax: cfg.lat + d, lomin: cfg.lon - dl, lomax: cfg.lon + dl, extended: 1});
+  const j = await getJSON('https://opensky-network.org/api/states/all?' + q, 9000);
+  const t = Number(j && j.time) || Date.now() / 1000, CAT = {2: 'A1', 3: 'A2', 4: 'A3', 5: 'A4', 6: 'A5', 7: 'A6', 8: 'A7', 9: 'B1', 10: 'B2', 11: 'B3', 12: 'B4', 14: 'B6'};
+  const aircraft = (j && Array.isArray(j.states) ? j.states : []).filter(s => s.length >= 17 && s[5] != null && s[6] != null).map(s => {
+    const a = {hex: s[0], flight: String(s[1] || '').trim(), lon: s[5], lat: s[6], seen_pos: Math.max(0, t - (s[3] || t))};
+    if (s[8]) a.alt_baro = 'ground'; else if (s[7] != null) a.alt_baro = Math.round(s[7] * 3.28084);
+    if (s[13] != null) a.alt_geom = Math.round(s[13] * 3.28084);
+    if (s[9] != null) a.gs = s[9] * 1.94384;
+    if (s[10] != null) a.track = s[10];
+    if (s[11] != null) a.baro_rate = s[11] * 196.85;
+    if (CAT[s[17]]) a.category = CAT[s[17]];
+    return a;
+  });
+  return {now: t, aircraft, source: 'OpenSky'};
+}
+async function netTraffic() {
+  if (!netDirect) {
+    try { return await getJSON(feedHref('INTERNET'), 13000); }
+    catch (e) { if (!/HTTP 40[45]/.test(e.message)) throw e; netDirect = true; }   // no serve.py here
+  }
+  const now = Date.now(), key = cfg.lat.toFixed(3) + ',' + cfg.lon.toFixed(3);
+  if (netCache && netCache.key === key && now < netCache.until) return netCache.j;
+  for (const [name, ttl, backoff, fn] of [['adsb.lol', 5000, 30000, directAdsbLol], ['OpenSky', 20000, 120000, directOpenSky]]) {
+    if ((netBlock[name] || 0) > now) continue;
+    try { const j = await fn(); netCache = {key, until: now + ttl, j}; return j; }
+    catch (e) { netBlock[name] = now + backoff; }
+  }
+  throw new Error('no internet traffic source reachable');
+}
+async function tryFeed(url) {
+  const j = url === 'INTERNET' ? await netTraffic() : await getJSON(feedHref(url), 2500);
+  if (!j || !Array.isArray(j.aircraft)) throw new Error('not aircraft.json');
+  return j;
+}
+function fromFeed(list) {
+  return list.filter(a => typeof a.lat === 'number' && typeof a.lon === 'number' && (a.seen_pos ?? 0) < 30).map(a => {
+    const ground = a.alt_baro === 'ground';   // alt_baro is pressure altitude: correct with the station altimeter when known
+    const altRaw = ground ? cfg.elev : typeof a.alt_baro === 'number' ? a.alt_baro + altimCorr() : a.alt_geom;
+    const trk = a.track ?? a.true_heading;
+    return {cat: String(a.category || ''), id: String(a.hex || ''), cs: String((a.flight || a.r || a.hex || '').toString().trim() || a.hex), lat: a.lat, lon: a.lon,
+      alt: typeof altRaw === 'number' ? altRaw : null, gs: Number(a.gs ?? 0), trk: typeof trk === 'number' ? trk : null,
+      vr: Number(a.baro_rate ?? a.geom_rate ?? 0), type: String(a.t || ''), ground, age: Number(a.seen_pos ?? 0)};
+  });
+}
+async function poll() {
+  if (busy) return; busy = true;
+  const g0 = gen;
+  try {
+    const now = Date.now();
+    let urls = cfg.src ? [cfg.src] : feedUrl ? [feedUrl] : FEEDS;
+    if (isNet() && now > nextLocalProbe) { urls = FEEDS; nextLocalProbe = now + 15000; }   // prefer a local receiver as soon as one appears
+    if (!cfg.src && !everLive && (mode === 'demo' || mode === 'none') && now < nextProbe) urls = [];   // no receiver yet: re-probe every 10 s
+    let j = null;
+    for (const u of urls) { try { j = await tryFeed(u); if (g0 !== gen) return;
+      if (u !== feedUrl) { lastFileNow = 0; lastMsgs = -1; msgsAt = now; lastAdvance = now; if (feedUrl && u === 'INTERNET' && everLive) localLost = true; if (u !== 'INTERNET') localLost = false; }
+      feedUrl = u; break; } catch (e) {} }
+    if (g0 !== gen) return;                                 // settings changed while this poll was in flight
+    if (j) {
+      if (feedUrl !== 'INTERNET') { feedSource = 'receiver'; localSeen = true; } else feedSource = String(j.source || 'internet');
+      if (feedUrl === 'INTERNET' && localSeen) localLost = true;
+      const fileNow = typeof j.now === 'number' ? j.now * 1000 : now;
+      if (fileNow < lastFileNow && !isNet()) return;      // late, out-of-order response (internet sources keep their own clocks)
+      if (fileNow > lastFileNow || !everLive) { lastFileNow = fileNow; lastAdvance = now; }
+      if (typeof j.messages === 'number' && j.messages !== lastMsgs) { lastMsgs = j.messages; msgsAt = now; }
+      if (!everLive) msgsAt = now;
+      everLive = true; mode = 'live'; fails = 0;
+      planes = fromFeed(j.aircraft);
+    } else if (everLive) {
+      mode = 'lost'; fails++;                              // keep the last real picture; never invent traffic
+      if (fails >= 3 && !cfg.src) feedUrl = null;
+    } else if (cfg.src) { mode = 'none'; planes = []; }
+    else {
+      if (urls.length) nextProbe = now + 10000;
+      // Sample traffic only when nothing live is reachable at all (e.g. the sandboxed preview).
+      // With live weather/airspace but no receiver, show an empty scope, never invented aircraft.
+      if (!onLocal && !anyLive() && now - startedAt > 8000) { mode = 'demo'; planes = demoPlanes(); }
+      else { if (mode === 'demo') trails.clear(); mode = 'none'; planes = []; }
+    }
+    recompute();
+    for (const p of planes) {
+      const tr = trails.get(p.id) || [], last = tr[tr.length - 1];
+      if (last && Math.abs(last[0] - p.lat) + Math.abs(last[1] - p.lon) > 0.05) tr.length = 0;  // demo loop wrapped
+      if (!last || tr.length === 0 || Math.abs(last[0] - p.lat) + Math.abs(last[1] - p.lon) > 0.0008) tr.push([p.lat, p.lon, p.ground ? cfg.elev : p.alt]);
+      if (tr.length > 24) tr.shift();
+      trails.set(p.id, tr);
+    }
+    const ids = new Set(planes.map(p => p.id));
+    for (const id of trails.keys()) if (!ids.has(id)) trails.delete(id);
+    if (sel && !ids.has(sel)) sel = null;
+  } finally { busy = false; try { render(); } catch (e) { console.error(e); } }
+}
+function recompute() { for (const p of planes) { Object.assign(p, rel(p.lat, p.lon)); p.lvl = level(p); } }
+function trafficHealth() {
+  const now = Date.now();
+  if (mode === 'none') return {st:'unk', msg: cfg.src ? 'ADS-B feed not answering' : 'No ADS-B receiver connected'};
+  if (mode === 'lost') return {st:'caution', msg:`ADS-B feed lost ${r0((now - lastAdvance) / 1000)} s ago`};
+  if (mode === 'live' && now - lastAdvance > (isNet() ? 35000 : 10000)) return {st:'caution', msg:`ADS-B data stale ${r0((now - lastAdvance) / 1000)} s`};
+  if (mode === 'live' && lastMsgs >= 0 && now - msgsAt > 60000) return {st:'caution', msg:'Receiver hearing nothing — check antenna / SDR'};
+  return null;
+}
+
+// ===================================================================== weather, METAR, Kp, airspace
+// Sample traffic is only for previews (e.g. the sandboxed Claude link). Never on the Pi / LAN / this Mac,
+// and never once any live data has loaded in this session.
+const onLocal = location.protocol === 'file:' || /^(localhost|127\.|10\.|192\.168\.|172\.(1[6-9]|2\d|3[01])\.|\[?::1)|\.local$/.test(location.hostname);
+let seenLive = false;
+const startedAt = Date.now(), anyLive = () => { if (wx || metar || kp || air) seenLive = true; return seenLive; };
+let wx = null, wxErr = '', wxAt = 0, metar = null, kp = null, air = null, airErr = '', wxSeq = 0, airSeq = 0;
+const timers = {}, later = (name, fn, ms) => { clearTimeout(timers[name]); timers[name] = setTimeout(fn, ms); };
+async function loadWx() {
+  const seq = ++wxSeq;
+  const q = new URLSearchParams({latitude: cfg.lat, longitude: cfg.lon,
+    hourly: 'temperature_2m,dew_point_2m,precipitation,precipitation_probability,cloud_cover,cloud_cover_low,visibility,wind_speed_10m,wind_direction_10m,wind_gusts_10m,wind_speed_120m,wind_direction_120m',
+    wind_speed_unit: 'mph', temperature_unit: 'fahrenheit', precipitation_unit: 'inch', timeformat: 'unixtime', timezone: 'auto', forecast_days: 2});
+  try {
+    const j = await getJSON('https://api.open-meteo.com/v1/forecast?' + q);
+    if (seq !== wxSeq) return;
+    if (!j.hourly || !Array.isArray(j.hourly.time)) throw new Error('bad forecast');
+    const vu = (j.hourly_units && j.hourly_units.visibility) || 'm';
+    wx = {h: j.hourly, visDiv: /ft/.test(vu) ? 5280 : 1609.34}; wxAt = Date.now(); wxErr = '';
+  } catch (e) { if (seq !== wxSeq) return; wxErr = 'Forecast unavailable (' + (e.name === 'AbortError' ? 'timeout' : e.message || 'offline') + ')'; }
+  render();
+  later('wx', loadWx, wx && Date.now() - wxAt < 5000 ? 600000 : 60000);
+}
+async function loadMetar() {
+  if (!/^[A-Z0-9]{3,4}$/.test(cfg.metar)) { metar = null; later('metar', loadMetar, 600000); return; }
+  const want = cfg.metar;
+  try {   // NWS latest observation (CORS-enabled); aviationweather.gov blocks browser requests
+    const j = await getJSON(`https://api.weather.gov/stations/${want}/observations/latest`);
+    const o = j && j.properties;
+    if (o && want === cfg.metar) {
+      const ft = b => b && typeof b.value === 'number' ? Math.round(b.value * (/m$/.test(b.unitCode || '') ? 3.28084 : 1) / 100) * 100 : null;
+      const layers = (o.cloudLayers || []).map(c => ({cover: String(c.amount || ''), base: ft(c.base)})).filter(c => c.base != null && !/^(CLR|SKC|NSC|NCD)$/.test(c.cover)).sort((a, b) => a.base - b.base);
+      const raw = String(o.rawMessage || ''), saidClear = (o.cloudLayers || []).some(c => /^(CLR|SKC|NSC|NCD)$/.test(c.amount)) || /\b(CLR|SKC|NSC|NCD)\b/.test(raw);
+      const vis = o.visibility && typeof o.visibility.value === 'number' ? o.visibility.value / (/m$/.test(o.visibility.unitCode || '') ? 1609.34 : 5280) : null;
+      const am = raw.match(/\bA(\d{4})\b/), altimIn = am ? +am[1] / 100 : null;   // altimeter setting, inHg
+      metar = {raw, at: Date.parse(o.timestamp) || 0, base: layers.length ? layers[0].base : null, cover: layers.length ? layers[0].cover : 'CLR',
+        known: layers.length > 0 || saidClear, vis, altim: altimIn && altimIn > 27 && altimIn < 32 ? altimIn : null};
+    }
+  } catch (e) {}
+  render(); later('metar', loadMetar, metar ? 600000 : 120000);
+}
+async function loadKp() {
+  try {
+    const a = await getJSON('https://services.swpc.noaa.gov/json/planetary_k_index_1m.json');
+    const last = Array.isArray(a) ? a[a.length - 1] : null, v = last && (last.estimated_kp ?? last.kp_index);
+    const tag = last && String(last.time_tag || ''), t = tag ? Date.parse(/Z|[+-]\d\d:?\d\d$/.test(tag) ? tag : tag + 'Z') : NaN;
+    if (typeof v === 'number') kp = {v, at: isFinite(t) ? t : Date.now()};
+  } catch (e) {}
+  render(); later('kp', loadKp, kp ? 900000 : 120000);
+}
+const AGS = 'https://services6.arcgis.com/ssFJjBXIUyZDrSYZ/arcgis/rest/services/';
+async function loadAir() {
+  const seq = ++airSeq;
+  const q = new URLSearchParams({geometry: `${cfg.lon},${cfg.lat}`, geometryType: 'esriGeometryPoint', inSR: '4326',
+    spatialRel: 'esriSpatialRelIntersects', returnGeometry: 'false', f: 'json'});
+  try {
+    const [g, d] = await Promise.all([
+      getJSON(AGS + 'FAA_UAS_FacilityMap_Data/FeatureServer/0/query?' + q + '&outFields=CEILING,APT1_ICAO,APT1_NAME,AIRSPACE_1,MAP_EFF'),
+      getJSON(AGS + 'DoD_Mar_13/FeatureServer/0/query?' + q + '&returnCountOnly=true').catch(() => null)]);
+    if (seq !== airSeq) return;
+    if (g.error || !Array.isArray(g.features)) throw new Error('facility map error');
+    const cells = g.features.map(f => f.attributes || {});
+    const min = cells.length ? cells.reduce((a, b) => (b.CEILING ?? 9999) < (a.CEILING ?? 9999) ? b : a) : null;
+    air = {grid: min, dod: d && !d.error && typeof d.count === 'number' ? d.count > 0 : null, at: Date.now()}; airErr = '';
+    if (air.dod === null) later('air', loadAir, 120000);
+  } catch (e) { if (seq !== airSeq) return; airErr = 'Facility map unavailable'; later('air', loadAir, 120000); }
+  render();
+}
+
+const DEMO_WX = {wind10:8, dir10:310, gust:14, wind120:15, temp:54, dew:41, precip:0, prob:5, cloud:20, low:10, vis:10};
+function wxNow(offsetH = 0) {
+  if (!wx) return null;
+  const t = wx.h.time, now = Date.now() / 1000;
+  let i = 0; while (i + 1 < t.length && t[i + 1] <= now) i++;
+  if (now - t[0] < -3600) return null;
+  // row i covers the hour starting at t[i]. Instantaneous values: nearest row (start of hour for later rows).
+  // Precipitation, rain chance and gusts are for the hour ENDING at a row's time, so this hour's values sit in row i+1.
+  const near = offsetH === 0 && i + 1 < t.length && now - t[i] > 1800 ? i + 1 : i + offsetH, end = i + offsetH + 1;
+  if (end >= t.length) return null;
+  const v = (k, j) => { const a = wx.h[k]; return a && typeof a[j] === 'number' ? a[j] : null; };
+  const vis = v('visibility', near);
+  return {t: t[i + offsetH] * 1000, wind10: v('wind_speed_10m', near), dir10: v('wind_direction_10m', near), gust: v('wind_gusts_10m', end), wind120: v('wind_speed_120m', near),
+    temp: v('temperature_2m', near), dew: v('dew_point_2m', near), precip: v('precipitation', end), prob: v('precipitation_probability', end),
+    cloud: v('cloud_cover', near), low: v('cloud_cover_low', near), vis: vis == null ? null : vis / wx.visDiv};
+}
+const isDemo = () => mode === 'demo';
+function curWx() {
+  const w = wxNow(); if (w && Date.now() - wxAt < 3 * 3600000) return w;
+  return isDemo() ? {...DEMO_WX, demo: true, t: Date.now()} : null;
+}
+function hourStatus(w) {
+  const missing = w.wind10 == null || w.wind120 == null || w.gust == null || w.prob == null;
+  const wmax = Math.max(w.wind10 ?? 0, w.wind120 ?? 0);
+  let s = 'go';
+  const up = x => { if (RANK[x] > RANK[s]) s = x; };
+  if (wmax >= cfg.windN || (w.gust ?? 0) >= cfg.gustN) up('nogo'); else if (wmax >= cfg.windC || (w.gust ?? 0) >= cfg.gustC) up('caution');
+  if ((w.precip ?? 0) > 0.004) up('nogo'); else if ((w.prob ?? 0) >= 40) up('caution');
+  if (w.vis != null) { if (w.vis < 3) up('nogo'); else if (w.vis < 5) up('caution'); }
+  return s === 'go' && missing ? 'unk' : s;
+}
+
+// ===================================================================== checks
+function checks() {
+  const out = [], add = (id, name, st, val, note, demo) => out.push({id, name, st: demo ? 'demo' : st, val, note: demo ? note + ' · DEMO' : note, demo: !!demo});
+  const W = curWx(), wd = !!(W && W.demo), now = Date.now();
+  const obs = metar && now - metar.at < 2 * 3600000 ? metar : null;
+  if (!W) add('wx', 'Weather', 'unk', '—', wxErr || 'Loading forecast…');
+  else {
+    if (W.wind10 == null && W.wind120 == null) add('wind', 'Wind', 'unk', '—', 'not in forecast');
+    else { const wmax = Math.max(W.wind10 ?? 0, W.wind120 ?? 0), wst = wmax >= cfg.windN ? 'nogo' : wmax >= cfg.windC ? 'caution' : 'go';
+      add('wind', 'Wind', wst === 'go' && (W.wind10 == null || W.wind120 == null) ? 'unk' : wst, `${r0(wmax)} mph`,
+        `${W.wind10 != null ? r0(W.wind10) : '?'} at ground · ${W.wind120 != null ? r0(W.wind120) + ' at 400 ft' : '400 ft n/a'} · no-go ${cfg.windN}`, wd); }
+    if (W.gust == null) add('gust', 'Gusts', 'unk', '—', 'not in forecast');
+    else add('gust', 'Gusts', W.gust >= cfg.gustN ? 'nogo' : W.gust >= cfg.gustC ? 'caution' : 'go', `${r0(W.gust)} mph`, `no-go ${cfg.gustN}`, wd);
+    const ov = obs && obs.vis != null ? obs.vis : null, fv = wd ? null : W.vis, vis = ov != null && fv != null ? Math.min(ov, fv) : ov ?? (wd ? W.vis : fv);
+    if (vis == null) add('vis', 'Visibility', 'unk', '—', 'no observation or forecast');
+    else add('vis', 'Visibility', vis < 3 ? 'nogo' : vis < 5 ? 'caution' : 'go', vis >= 10 ? '10+ SM' : vis.toFixed(1) + ' SM',
+      `Part 107 minimum 3 SM · ${ov != null ? (fv != null && fv < ov ? 'forecast (lower than ' + cfg.metar + ')' : cfg.metar + ' observed') : 'forecast'}`, wd && ov == null);
+    const raining = (W.precip ?? 0) > 0.004;
+    if (!raining && W.prob == null) add('rain', 'Precipitation', 'unk', '—', 'rain chance not in forecast');
+    else add('rain', 'Precipitation', raining ? 'nogo' : (W.prob ?? 0) >= 40 ? 'caution' : 'go', raining ? 'Rain' : `${r0(W.prob ?? 0)}%`, raining ? `${W.precip.toFixed(2)} in forecast this hour` : 'chance this hour', wd);
+    if (W.temp == null) add('temp', 'Temperature', 'unk', '—', 'not in forecast');
+    else add('temp', 'Temperature', W.temp < 32 || W.temp > 104 ? 'nogo' : W.temp < 38 || W.temp > 98 ? 'caution' : 'go', `${r0(W.temp)}°F`, 'aircraft range 32–104°F', wd);
+  }
+  // clouds: station observation first, then an estimate from the dew-point spread
+  if (obs && obs.known) {
+    if (obs.base == null) add('cloud', 'Clouds', 'go', 'Clear', `${cfg.metar} reports clear below 12,000 ft`);
+    else { const clr = obs.base - cfg.ceil; add('cloud', 'Clouds', clr < 500 ? 'nogo' : clr < 1000 ? 'caution' : 'go', `${obs.cover} ${obs.base.toLocaleString()}`, `${cfg.metar} · ${clr.toLocaleString()} ft above your ceiling (need 500)`); }
+  } else if (W && W.temp != null && W.dew != null && W.low != null) {
+    if (W.low < 25) add('cloud', 'Clouds', 'go', 'Few low', `low cloud ${r0(W.low)}% · no station report`, wd);
+    else { const base = Math.max(0, (W.temp - W.dew) / 4.4 * 1000), clr = base - cfg.ceil;
+      add('cloud', 'Clouds', clr < 500 ? 'caution' : 'go', `~${(Math.round(base / 100) * 100).toLocaleString()} ft`, `estimated base · ${r0(W.low)}% low cloud · no station report`, wd); }
+  } else add('cloud', 'Clouds', 'unk', '—', 'No station report or forecast');
+  // daylight
+  const S = sunInfo(), morning = S.sunrise && (!S.dusk || S.sunrise < S.dusk);
+  if (S.el > -0.833) add('sun', 'Daylight', S.sunset && S.sunset - now < 20 * 60000 ? 'caution' : 'go', S.sunset ? tm(S.sunset) : 'Day', S.sunset ? `sunset in ${dur(S.sunset - now)}` : 'sun up');
+  else if (S.el > -6) add('sun', 'Daylight', 'caution', 'Twilight', `anti-collision lighting required · ${morning ? 'sunrise ' + tm(S.sunrise) : S.dusk ? 'dark at ' + tm(S.dusk) : ''}`);
+  else add('sun', 'Daylight', 'caution', 'Night', `anti-collision lighting + night training${S.sunrise ? ' · sunrise ' + tm(S.sunrise) : ''}`);
+  // geomagnetic
+  if (kp && now - kp.at < 3 * 3600000) add('kp', 'GPS / Kp', kp.v >= 7 ? 'nogo' : kp.v >= 5 ? 'caution' : 'go', 'Kp ' + kp.v.toFixed(1), kp.v >= 5 ? 'geomagnetic storm — RTK fix may drop' : 'quiet — RTK unaffected');
+  else if (isDemo()) add('kp', 'GPS / Kp', 'go', 'Kp 2.3', 'quiet', true);
+  else add('kp', 'GPS / Kp', 'unk', kp ? 'Kp ' + kp.v.toFixed(1) : '—', kp ? 'reading is over 3 h old' : 'NOAA space weather unavailable');
+  // airspace
+  if (air) {
+    if (air.dod) add('air', 'Airspace', 'nogo', 'Restricted', 'National-security UAS flight restriction over this site');
+    else if (air.grid) {
+      const c = air.grid.CEILING, apt = String(air.grid.APT1_ICAO || air.grid.APT1_NAME || 'airport'), cls = String(air.grid.AIRSPACE_1 || 'controlled');
+      add('air', 'Airspace', c === 0 ? 'nogo' : 'caution', `LAANC ${c} ft`, c === 0 ? `${cls} near ${apt} · grid 0 ft — needs DroneZone approval` :
+        `${cls} near ${apt} · get LAANC first${c < cfg.ceil ? ` · your ${cfg.ceil} ft plan is above the ${c} ft grid` : ''}${air.dod === null ? ' · restriction lookup failed' : ''}`);
+    } else if (air.dod === null) add('air', 'Airspace', 'unk', 'No grid', 'no LAANC grid, but the national-security restriction lookup failed — retrying');
+    else add('air', 'Airspace', 'go', 'No grid', 'no LAANC facility-map grid here · still check TFRs / NOTAMs');
+  } else if (isDemo()) add('air', 'Airspace', 'go', 'No grid', 'no LAANC facility-map grid here', true);
+  else add('air', 'Airspace', 'unk', '—', airErr || 'Looking up facility map…');
+  // traffic
+  const hlth = trafficHealth(), worst = worstTraffic(), td = isDemo();
+  if (hlth) add('traf', 'Traffic', hlth.st, hlth.st === 'unk' ? '—' : 'Unknown', hlth.msg);
+  else if (worst && worst.lvl === 'alert') add('traf', 'Traffic', 'nogo', worst.cs, `${worst.dist.toFixed(1)} NM ${card(worst.brg)} · ${fmtAlt(worst)} — hold`, td);
+  else if (worst) add('traf', 'Traffic', 'caution', worst.cs, `${worst.dist.toFixed(1)} NM ${card(worst.brg)} · ${fmtAlt(worst)}`, td);
+  else if (isNet()) add('traf', 'Traffic', 'caution', 'Internet only', `${localLost ? 'Local receiver lost — ' : ''}none seen on internet ADS-B (${feedSource}), but it lags and misses low-flying aircraft · keep a visual watch`);
+  else add('traf', 'Traffic', 'go', 'Clear', `none within ${cfg.cN} NM below ${cfg.cA.toLocaleString()} ft AGL`, td);
+  return out;
+}
+function worstTraffic() {
+  const sorted = [...planes].sort((a, b) => a.dist - b.dist);
+  return sorted.find(p => p.lvl === 'alert') || sorted.find(p => p.lvl === 'caution') || null;
+}
+let manualDone = new Set(), manualDate = new Date().toDateString();
+{ const s = store.get('deckChecklist');
+  if (s && s.date === manualDate && Array.isArray(s.done)) manualDone = new Set(s.done.map(String)); }
+function verdict(list) {
+  const today = new Date().toDateString();
+  if (today !== manualDate) { manualDate = today; manualDone.clear(); store.set('deckChecklist', {date: today, done: []}); $('manual')._h = ''; renderManual(); }
+  const done = MANUAL.filter(m => manualDone.has(m[0])).length;
+  const real = list.filter(c => !c.demo), demo = list.filter(c => c.demo);
+  const nogo = real.filter(c => c.st === 'nogo'), cau = list.filter(c => c.st === 'caution' || c.st === 'unk' || c.demo);
+  if (!nogo.length && demo.length && real.every(c => c.id === 'sun' || (c.id === 'cloud' && c.st === 'go') || c.st === 'unk'))
+    return {st:'check', word:'DEMO', why: 'Sample data only — no ADS-B receiver or live weather reachable. Not a flight decision.', done};
+  if (nogo.length) return {st:'nogo', word:'NO-GO', why: nogo.map(c => c.name).join(', '), done};
+  if (cau.length) return {st:'caution', word:'CAUTION', why: cau.map(c => c.name + (c.demo ? ' (demo data)' : c.st === 'unk' ? ' unknown' : '')).join(', '), done};
+  if (done < MANUAL.length) return {st:'check', word:'CHECKLIST', why: `Conditions are good. Finish the preflight checklist (${done}/${MANUAL.length}).`, done};
+  return {st:'go', word:'GO', why: 'All automatic checks clear and checklist complete.', done};
+}
+
+// ===================================================================== rendering
+const fmtAlt = p => p.ground ? 'on ground' : p.alt == null ? 'alt unknown' : r0(p.alt - cfg.elev).toLocaleString() + ' ft AGL';
+const trend = p => p.vr > 300 ? '↑' : p.vr < -300 ? '↓' : '→';
+const trendWord = p => p.vr > 300 ? 'climbing' : p.vr < -300 ? 'descending' : 'level';
+let stripHold = false, lastVerdict = '';
+function render() {
+  const list = checks(), v = verdict(list), hlth = trafficHealth(), worst = worstTraffic();
+  // header + verdict
+  const vEl = $('verdict');
+  if (lastVerdict !== v.word) { vEl.textContent = v.word; vEl.className = 'verdict ' + v.st; lastVerdict = v.word; }
+  const g = $('goBox'); g.className = 'go-box ' + v.st;
+  setHTML(g, `<b>${v.word}</b><p>${v.st === 'nogo' || v.st === 'caution' ? 'Check: ' : ''}${esc(v.why)}</p><small>Checklist ${v.done}/${MANUAL.length}${isDemo() ? ' · <span class="demo-tag">DEMO DATA</span>' : ''}</small>`);
+  const src = $('src'); src.className = 'src ' + mode;
+  src.textContent = mode === 'live' ? `${isNet() ? 'Internet' : 'Live'} ADS-B · ${planes.length}` : mode === 'lost' ? 'ADS-B lost' : mode === 'demo' ? 'Demo data' : anyLive() ? 'Live weather · no ADS-B' : Date.now() - startedAt > 8000 ? 'Offline · no ADS-B' : 'Connecting…';
+  // checks
+  setHTML($('checks'), list.map(c => `<div class="ck ${c.st}"><i class="dot"></i><strong>${c.name}</strong><em>${esc(c.val)}</em><span>${esc(c.note)}</span></div>`).join(''));
+  // traffic alert
+  const al = $('alert');
+  if (hlth) { al.className = 'alert caution'; setHTML(al, `<b>${esc(hlth.msg)}</b><p>${mode === 'none' ? (cfg.src ? 'Traffic is not being checked. Check the receiver and the aircraft.json URL in settings.' : 'Traffic is not being checked. Plug the ADS-B receiver into the Pi, or set its aircraft.json URL in settings.') : 'Traffic picture unknown. Positions shown are the last received.'}</p>`); }
+  else if (worst) {
+    al.className = 'alert ' + (worst.lvl === 'alert' ? 'warn' : 'caution');
+    setHTML(al, `<b>${isDemo() ? 'DEMO · ' : isNet() ? 'INTERNET · ' : ''}${worst.lvl === 'alert' ? 'TRAFFIC — hold or land' : 'Traffic nearby'}: ${esc(worst.cs)}</b><p>${worst.dist.toFixed(1)} NM ${card(worst.brg)} · ${fmtAlt(worst)}${worst.alt != null && !worst.ground ? ', ' + trendWord(worst) : ''} · ${r0(worst.gs)} kt · ${esc(KIND_NAME[kindOf(worst)] + (worst.type ? ' ' + worst.type : ''))}</p>`);
+  } else if (isNet()) { al.className = 'alert caution'; setHTML(al, `<b>${localLost ? 'Local receiver lost — ' : ''}Internet ADS-B only</b><p>No traffic seen within ${cfg.cN} NM below ${cfg.cA.toLocaleString()} ft AGL on ${esc(feedSource)}, but internet feeds lag and miss low-flying aircraft. Plug in the receiver for a real check.</p>`); }
+  else { al.className = 'alert'; setHTML(al, `<b>${isDemo() ? 'DEMO · ' : ''}Clear of traffic</b><p>No traffic within ${cfg.cN} NM below ${cfg.cA.toLocaleString()} ft AGL.</p>`); }
+  // camera overlay
+  const ca = $('camAlert'), dm = isDemo() ? 'DEMO · ' : '';
+  const tText = w => `${dm || (isNet() ? 'INTERNET · ' : '')}${w.lvl === 'alert' ? 'TRAFFIC — hold or land' : 'Traffic'}: ${w.cs} ${w.dist.toFixed(1)} NM ${card(w.brg)} · ${fmtAlt(w)}`;
+  if (worst && !hlth && worst.lvl === 'alert') { ca.className = 'camAlert nogo'; ca.textContent = tText(worst); }
+  else if (v.st === 'nogo') { ca.className = 'camAlert nogo'; ca.textContent = `NO-GO — ${v.why}`; }
+  else if (worst && !hlth) { ca.className = 'camAlert caution'; ca.textContent = tText(worst); }
+  else if (v.st === 'caution' || v.word === 'DEMO') { ca.className = 'camAlert caution'; ca.textContent = `${v.word} — ${v.why}`; }
+  else { ca.className = 'camAlert'; ca.textContent = ''; }
+  // strips: anything in view plus every caution/alert aircraft
+  const span = RANGES[rangeIx] * 1.5;
+  const near = planes.filter(p => p.dist <= span || p.lvl !== 'normal').sort((a, b) => a.dist - b.dist);
+  $('trafNote').textContent = mode === 'live' || mode === 'lost' ? `${planes.length} tracked` : '';
+  if (!stripHold) setHTML($('strips'), near.length ? near.map(p => `
+    <div class="strip lv-${p.lvl}${p.id === sel ? ' sel' : ''}${p.age > 10 ? ' old' : ''}" data-id="${esc(p.id)}"><i></i>
+      <div><b>${esc(p.cs)}</b><span>${esc(KIND_NAME[kindOf(p)] + (p.type ? ' · ' + p.type : ''))} · ${r0(p.gs)} kt ${trend(p)}</span></div>
+      <em>${p.dist.toFixed(1)} NM ${card(p.brg)}<br>${fmtAlt(p)}</em></div>`).join('')
+    : `<p class="empty">${mode === 'none' ? 'No ADS-B receiver — no aircraft shown.' : 'No aircraft within ' + r0(span) + ' NM.'}</p>`);
+  renderWx();
+  sync3D();
+}
+function renderWx() {
+  const W = curWx(), S = sunInfo(), now = Date.now();
+  if (!W) { setHTML($('wx'), `<div class="sec"><h2>Weather</h2><p class="empty">${esc(wxErr || 'Loading forecast…')}</p></div>${sunHTML(S, now)}`); return; }
+  const wmax = Math.max(W.wind10 ?? 0, W.wind120 ?? 0), wst0 = wmax >= cfg.windN ? 'nogo' : wmax >= cfg.windC ? 'caution' : 'go', wst = wst0 === 'go' && (W.wind10 == null || W.wind120 == null) ? 'unk' : wst0;
+  const gst = W.gust == null ? 'unk' : W.gust >= cfg.gustN ? 'nogo' : W.gust >= cfg.gustC ? 'caution' : 'go';
+  const dir = W.dir10 ?? 0, ob = metar && now - metar.at < 2 * 3600000 && metar.vis != null ? metar.vis : null;
+  const vis = ob != null && W.vis != null && !W.demo ? Math.min(ob, W.vis) : ob ?? W.vis, visObs = ob != null && vis === ob;
+  const arrow = `<svg viewBox="-50 -50 100 100" role="img" aria-label="Wind from ${r0(dir)} degrees">
+    <circle r="44" fill="none" stroke="#18382a" stroke-width="2"/>
+    ${[0, 90, 180, 270].map((b, i) => `<text x="${Math.sin(b * Math.PI / 180) * 35}" y="${-Math.cos(b * Math.PI / 180) * 35 + 4}" fill="#7ea893" font-size="11" text-anchor="middle" font-family="B612,sans-serif">${'NESW'[i]}</text>`).join('')}
+    <g transform="rotate(${dir + 180})"><path d="M0 -26 L8 -6 L2 -8 L2 26 L-2 26 L-2 -8 L-8 -6 Z" style="fill:var(--c)"/></g></svg>`;
+  const hours = [];
+  for (let i = 1; i <= 8; i++) { const h = wxNow(i); if (h) hours.push(h); }
+  const age = W.demo ? '<span class="demo-tag">DEMO</span>' : `updated ${tm(wxAt)}`;
+  setHTML($('wx'), `
+  <div class="sec"><h2>Weather <small>${age}</small></h2>
+    <div class="wind ${wst}">${arrow}<div><div class="big">${W.wind10 == null ? '—' : r0(W.wind10)}<small> mph</small></div>
+      <div class="kv">from <b>${r0(dir)}° ${card(dir)}</b></div><div class="kv">400 ft <b>${W.wind120 != null ? r0(W.wind120) + ' mph' : 'n/a'}</b></div></div></div>
+    <div class="tiles" style="margin-top:10px">
+      <div class="tile ${gst}"><small>Gusts</small><strong>${W.gust != null ? r0(W.gust) + ' mph' : '—'}</strong><span>no-go ${cfg.gustN}</span></div>
+      <div class="tile"><small>Temp</small><strong>${W.temp != null ? r0(W.temp) + '°F' : '—'}</strong><span>dew ${W.dew != null ? r0(W.dew) + '°' : '—'}</span></div>
+      <div class="tile"><small>Visibility</small><strong>${vis == null ? '—' : vis >= 10 ? '10+ SM' : vis.toFixed(1) + ' SM'}</strong><span>${visObs ? esc(cfg.metar) + ' obs' : W.demo ? 'demo' : 'forecast'} · min 3</span></div>
+      <div class="tile"><small>Cloud</small><strong>${W.cloud != null ? r0(W.cloud) + '%' : '—'}</strong><span>low ${W.low != null ? r0(W.low) + '%' : '—'}</span></div>
+      <div class="tile"><small>Rain</small><strong>${(W.precip ?? 0) > 0.004 ? W.precip.toFixed(2) + ' in' : W.prob == null ? '—' : r0(W.prob) + '%'}</strong><span>${(W.precip ?? 0) > 0.004 ? 'falling now' : 'chance'}</span></div>
+      <div class="tile"><small>Kp index</small><strong>${kp ? kp.v.toFixed(1) : W.demo ? '2.3' : '—'}</strong><span>GPS storms ≥ 5</span></div>
+    </div></div>
+  ${sunHTML(S, now)}
+  ${hours.length ? `<div class="sec"><h2>Next hours</h2><table class="hours"><tbody>${hours.map(h => `<tr class="${hourStatus(h)}"><td>${new Date(h.t).toLocaleTimeString([], {hour:'numeric'})}</td><td>${h.wind10 == null ? '—' : r0(h.wind10)}/${h.gust == null ? '—' : r0(h.gust)}</td><td>${h.prob == null ? '—' : r0(h.prob) + '%'}</td><td>${h.vis == null ? '—' : h.vis >= 10 ? '10+' : h.vis.toFixed(1)}</td><td><i class="dot"></i></td></tr>`).join('')}</tbody></table><p class="note">wind/gust mph · rain chance · visibility SM</p></div>` : ''}
+  ${metar && metar.raw ? `<div class="sec"><h2>METAR ${esc(cfg.metar)}</h2><p class="metar">${esc(metar.raw)}</p></div>` : ''}`);
+}
+function sunHTML(S, now) {
+  const line = S.el > -0.833 ? `Sunset <b>${S.sunset ? tm(S.sunset) : '—'}</b> · ${S.sunset ? dur(S.sunset - now) + ' of daylight' : ''}`
+    : S.el > -6 ? (S.sunrise && (!S.dusk || S.sunrise < S.dusk) ? `Civil twilight · sunrise <b>${tm(S.sunrise)}</b>` : `Civil twilight · dark at <b>${S.dusk ? tm(S.dusk) : '—'}</b>`) : `Night · sunrise <b>${S.sunrise ? tm(S.sunrise) : '—'}</b>`;
+  return `<div class="sec"><h2>Daylight</h2><div class="kv" style="margin:0">${line}</div><div class="kv">Sun ${S.el.toFixed(0)}° · civil dusk ${S.dusk ? tm(S.dusk) : '—'}</div></div>`;
+}
+function renderManual() {
+  setHTML($('manual'), MANUAL.map(([id, t]) => `<label class="mi"><input type="checkbox" data-id="${id}"${manualDone.has(id) ? ' checked' : ''}>${t}</label>`).join(''));
+}
+$('manual').addEventListener('change', e => {
+  const id = e.target.dataset.id; if (!id) return;
+  e.target.checked ? manualDone.add(id) : manualDone.delete(id);
+  store.set('deckChecklist', {date: new Date().toDateString(), done: [...manualDone]});
+  render();
+});
+$('ckReset').onclick = () => { manualDone.clear(); store.set('deckChecklist', {date: new Date().toDateString(), done: []}); $('manual')._h = ''; renderManual(); render(); };
+const stripsEl = $('strips');
+stripsEl.addEventListener('pointerdown', () => { stripHold = true; });
+for (const ev of ['pointerup', 'pointercancel', 'pointerleave']) stripsEl.addEventListener(ev, () => { setTimeout(() => { stripHold = false; }, 50); });
+stripsEl.addEventListener('click', e => { const s = e.target.closest('.strip'); if (s) { sel = sel === s.dataset.id ? null : s.dataset.id; stripHold = false; render(); } });
+
+// ===================================================================== scope drawing
+const cv = $('cv'), ctx = cv.getContext('2d'), scopeEl = $('scope');
+let W = 0, H = 0, dpr = 1, rangeIx = 3, face = null, faceKey = '';
+function resize() {
+  dpr = Math.min(window.devicePixelRatio || 1, 2);
+  W = scopeEl.clientWidth; H = scopeEl.clientHeight;
+  cv.width = Math.max(1, Math.round(W * dpr)); cv.height = Math.max(1, Math.round(H * dpr));
+  ctx.setTransform(dpr, 0, 0, dpr, 0, 0); faceKey = ''; lastDraw = 0;
+}
+new ResizeObserver(resize).observe(scopeEl);
+if (document.fonts) document.fonts.ready.then(() => { faceKey = ''; });
+const alpha = (hex, a) => hex + Math.round(Math.max(0, Math.min(1, a)) * 255).toString(16).padStart(2, '0');
+const geom = () => { const R = Math.max(40, Math.min(W, H) / 2 - (W < 300 ? 20 : 30)), range = RANGES[rangeIx]; return {cx: W / 2, cy: H / 2, R, range, k: R / range}; };
+function buildFace(G) {
+  const {cx, cy, R, range, k} = G;
+  face = document.createElement('canvas'); face.width = cv.width; face.height = cv.height;
+  const f = face.getContext('2d'); f.setTransform(dpr, 0, 0, dpr, 0, 0);
+  const g = f.createRadialGradient(cx, cy, 0, cx, cy, R); g.addColorStop(0, '#0c2418'); g.addColorStop(1, '#06120c');
+  f.fillStyle = g; f.beginPath(); f.arc(cx, cy, R, 0, 7); f.fill();
+  const small = R < 110;
+  f.lineWidth = 1; f.font = `${small ? 11 : 13}px "B612 Mono", monospace`; f.textAlign = 'left'; f.textBaseline = 'middle';
+  const step = {1: .25, 2: .5, 5: 1, 10: 2, 20: 5, 40: 10}[range];
+  for (let nm = step; nm <= range + 1e-9; nm += step) {
+    const r = nm * k, outer = nm > range - 1e-9;
+    f.strokeStyle = alpha(COL.grn, outer ? .55 : .22); f.beginPath(); f.arc(cx, cy, r, 0, 7); f.stroke();
+    if (!small || outer) { f.fillStyle = alpha(COL.grn, .6); f.fillText(+nm.toFixed(2) + (outer ? ' NM' : ''), cx - r * 0.574 - 4, cy + r * 0.819 + 8); }
+  }
+  drawAirspace2D(f, G);
+  for (const [nm, col] of [[cfg.cN, COL.amb], [cfg.aN, COL.red]]) {
+    if (nm < range * 1.05) { f.setLineDash([4, 6]); f.strokeStyle = alpha(col, .5); f.beginPath(); f.arc(cx, cy, nm * k, 0, 7); f.stroke(); f.setLineDash([]); }
+  }
+  for (let b = 0; b < 360; b += 10) {
+    const r1 = R - (b % 30 ? 6 : 12), a = (b - 90) * Math.PI / 180;
+    f.strokeStyle = alpha(COL.grn, b % 30 ? .35 : .7);
+    f.beginPath(); f.moveTo(cx + Math.cos(a) * r1, cy + Math.sin(a) * r1); f.lineTo(cx + Math.cos(a) * R, cy + Math.sin(a) * R); f.stroke();
+  }
+  f.textAlign = 'center'; f.font = `700 ${small ? 12 : 14}px "B612", sans-serif`; f.fillStyle = COL.grn;
+  const lo = small ? 11 : 16;
+  [['N', 0], ['E', 90], ['S', 180], ['W', 270]].forEach(([t, b]) => { const a = (b - 90) * Math.PI / 180; f.fillText(t, cx + Math.cos(a) * (R + lo), cy + Math.sin(a) * (R + lo)); });
+}
+const visible = (p, G) => p.dist <= G.range * 1.4;
+const RORD = {normal: 0, caution: 1, alert: 2};
+let lastDraw = 0;
+function draw(now) {
+  if (now - lastDraw < 250 || view === '3d' && scopeEl.offsetParent === null) { requestAnimationFrame(draw); return; }
+  lastDraw = now;
+  const G = geom(), {cx, cy, R, range, k} = G;
+  const key = [W, H, dpr, range, cfg.cN, cfg.aN, aspaceVer].join();
+  if (key !== faceKey) { buildFace(G); faceKey = key; }
+  ctx.clearRect(0, 0, W, H);
+  ctx.drawImage(face, 0, 0, W, H);
+  ctx.strokeStyle = COL.sky; ctx.lineWidth = 2;
+  ctx.beginPath(); ctx.arc(cx, cy, 6, 0, 7); ctx.stroke();
+  ctx.beginPath(); ctx.moveTo(cx - 12, cy); ctx.lineTo(cx - 7, cy); ctx.moveTo(cx + 7, cy); ctx.lineTo(cx + 12, cy); ctx.moveTo(cx, cy - 12); ctx.lineTo(cx, cy - 7); ctx.moveTo(cx, cy + 7); ctx.lineTo(cx, cy + 12); ctx.stroke();
+  ctx.save(); ctx.beginPath(); ctx.arc(cx, cy, R, 0, 7); ctx.clip();
+  const stale = mode === 'lost' || !!trafficHealth();
+  const fs = R < 110 ? 11 : 13;
+  for (const p of [...planes].sort((a, b) => RORD[a.lvl] - RORD[b.lvl])) {
+    if (!visible(p, G)) continue;
+    const col = p.lvl === 'alert' ? COL.red : p.lvl === 'caution' ? COL.amb : COL.grn;
+    const x = cx + p.dx * k, y = cy - p.dy * k, dim = stale || p.age > 10 ? 0.45 : 1;
+    const tr = trails.get(p.id) || [];
+    if (tr.length > 1) for (const [lo, hi, a] of [[0, tr.length >> 1, .18], [tr.length >> 1, tr.length, .45]]) {
+      ctx.fillStyle = alpha(col, a * dim); ctx.beginPath();
+      for (let i = lo; i < hi; i++) { const r = rel(tr[i][0], tr[i][1]), px = cx + r.dx * k, py = cy - r.dy * k; ctx.moveTo(px + 1.6, py); ctx.arc(px, py, 1.6, 0, 7); }
+      ctx.fill();
+    }
+    if (p.trk != null && p.gs > 0) {
+      const v = p.gs / 60, ta = p.trk * Math.PI / 180;
+      ctx.strokeStyle = alpha(col, .8 * dim); ctx.lineWidth = 1.5;
+      ctx.beginPath(); ctx.moveTo(x, y); ctx.lineTo(x + Math.sin(ta) * v * k, y - Math.cos(ta) * v * k); ctx.stroke();
+    }
+    if (p.id === sel) {   // range line from the site to the selected aircraft
+      ctx.setLineDash([3, 5]); ctx.strokeStyle = alpha(COL.ink, .6); ctx.lineWidth = 1;
+      ctx.beginPath(); ctx.moveTo(cx, cy); ctx.lineTo(x, y); ctx.stroke(); ctx.setLineDash([]);
+    }
+    if (p.lvl !== 'normal') { ctx.fillStyle = alpha(col, 0.22 * dim); ctx.beginPath(); ctx.arc(x, y, 11, 0, 7); ctx.fill(); }
+    ctx.fillStyle = alpha(col, dim);
+    ctx.beginPath(); ctx.moveTo(x, y - 6); ctx.lineTo(x + 6, y); ctx.lineTo(x, y + 6); ctx.lineTo(x - 6, y); ctx.closePath(); ctx.fill();
+    if (p.id === sel) { ctx.strokeStyle = COL.ink; ctx.lineWidth = 1.5; ctx.strokeRect(x - 11, y - 11, 22, 22); }
+    const right = x < cx + R * 0.45, tx = right ? x + 12 : x - 12;
+    ctx.textAlign = right ? 'left' : 'right'; ctx.textBaseline = 'alphabetic';
+    const line2 = `${p.dist.toFixed(1)} NM · ${p.ground ? 'GND' : p.alt == null ? 'alt ?' : r0(p.alt - cfg.elev).toLocaleString() + ' ft' + trend(p)}`;
+    ctx.lineWidth = 4; ctx.strokeStyle = '#06120c'; ctx.lineJoin = 'round';
+    ctx.font = `700 ${fs}px "B612 Mono", monospace`; ctx.strokeText(p.cs, tx, y - 4); ctx.fillStyle = alpha(col, dim); ctx.fillText(p.cs, tx, y - 4);
+    ctx.font = `${fs}px "B612 Mono", monospace`; ctx.strokeText(line2, tx, y + fs - 1); ctx.fillStyle = alpha(COL.ink, .85 * dim); ctx.fillText(line2, tx, y + fs - 1);
+  }
+  ctx.restore();
+  const h = trafficHealth();
+  if (isDemo() || isNet()) { ctx.textAlign = 'left'; ctx.textBaseline = 'top'; ctx.fillStyle = isDemo() ? COL.sky : COL.amb; ctx.font = `700 ${fs}px "B612", sans-serif`; ctx.fillText(isDemo() ? 'DEMO TRAFFIC' : 'INTERNET ADS-B', 12, view === 'scope' ? 12 : 8); }
+  if (mode === 'none' && (anyLive() || onLocal)) { ctx.textAlign = 'center'; ctx.textBaseline = 'middle'; ctx.fillStyle = COL.amb; ctx.font = `700 ${fs + 1}px "B612", sans-serif`; ctx.fillText(cfg.src ? 'NO ADS-B FEED' : 'NO ADS-B RECEIVER', cx, cy + R * 0.5); }
+  if (h && mode !== 'none') { ctx.textAlign = 'center'; ctx.textBaseline = 'middle'; ctx.fillStyle = COL.amb; ctx.font = `700 ${fs + 1}px "B612", sans-serif`; ctx.fillText(mode === 'lost' ? 'FEED LOST' : 'FEED STALE', cx, cy + R * 0.5); }
+  requestAnimationFrame(draw);
+}
+
+// ===================================================================== airspace (FAA ADDS) — range view outlines + 3D volumes
+let aspace = null, aspaceErr = '', aspaceVer = 0, aspaceSeq = 0;
+const ACOL = {B:'#4f8cff', C:'#d070ff', D:'#4f8cff', Esfc:'#d070ff', Efloor:'#d070ff', SUA:'#ff5a5a'};
+function ringArea(r) { let a = 0; for (let i = 0, j = r.length - 1; i < r.length; j = i++) a += (r[j][0] - r[i][0]) * (r[j][1] + r[i][1]); return a / 2; }
+function inRing(pt, r) {
+  let c = false;
+  for (let i = 0, j = r.length - 1; i < r.length; j = i++)
+    if ((r[i][1] > pt[1]) !== (r[j][1] > pt[1]) && pt[0] < (r[j][0] - r[i][0]) * (pt[1] - r[i][1]) / (r[j][1] - r[i][1]) + r[i][0]) c = !c;
+  return c;
+}
+function ringsToPolys(rings) {   // ArcGIS: outer rings clockwise (negative with ringArea's edge order), holes counter-clockwise
+  const outers = [], holes = [];
+  for (const r of rings || []) if (r.length > 3) (ringArea(r) < 0 ? outers : holes).push(r);
+  if (!outers.length) { outers.push(...holes); holes.length = 0; }   // tolerate counter-clockwise-only features
+  const polys = outers.map(o => ({outer: o, holes: []}));
+  for (const h of holes) { const p = polys.find(q => inRing(h[0], q.outer)); if (p) p.holes.push(h); }
+  return polys;
+}
+function altOf(val, uom, code, isLower) {
+  if (val == null || val === '') return null;
+  val = Number(val); if (!isFinite(val)) return null;
+  if (val === -9998) return code === 'UNLTD' ? {ft: 18000, ref: 'MSL', txt: 'unlimited'} : code === 'BYNOTAM' ? (isLower ? {ft: 0, ref: 'AGL', txt: 'by NOTAM (SFC)'} : {ft: 18000, ref: 'MSL', txt: 'by NOTAM'}) : {ft: 18000, ref: 'MSL', txt: 'below 18,000'};
+  if (uom === 'FL') return {ft: val * 100, ref: 'MSL', txt: 'FL' + val};
+  const agl = code === 'SFC' || code === 'AGL';
+  return {ft: val, ref: agl ? 'AGL' : 'MSL', txt: val === 0 && agl ? 'SFC' : val.toLocaleString() + (agl ? ' AGL' : ' MSL')};
+}
+async function loadAirspace() {
+  const seq = ++aspaceSeq, d = 0.9, dl = d / Math.cos(cfg.lat * Math.PI / 180);
+  const base = {geometry: [cfg.lon - dl, cfg.lat - d, cfg.lon + dl, cfg.lat + d].join(','), geometryType: 'esriGeometryEnvelope', inSR: '4326',
+    spatialRel: 'esriSpatialRelIntersects', returnGeometry: 'true', outSR: '4326', geometryPrecision: '5', maxAllowableOffset: '0.0006', f: 'json'};
+  try {
+    const [ca, sua] = await Promise.all([
+      getJSON(AGS + 'Class_Airspace/FeatureServer/0/query?' + new URLSearchParams({...base, where: "CLASS IN ('B','C','D') OR LOCAL_TYPE IN ('CLASS_E2','CLASS_E3','CLASS_E4','CLASS_E5')", outFields: 'NAME,CLASS,LOCAL_TYPE,LOWER_VAL,LOWER_UOM,LOWER_CODE,UPPER_VAL,UPPER_UOM,UPPER_CODE,ICAO_ID'}), 20000),
+      getJSON(AGS + 'Special_Use_Airspace/FeatureServer/0/query?' + new URLSearchParams({...base, outFields: 'NAME,TYPE_CODE,LOWER_VAL,LOWER_UOM,LOWER_CODE,UPPER_VAL,UPPER_UOM,UPPER_CODE,TIMESOFUSE'}), 20000).catch(() => null)]);
+    if (seq !== aspaceSeq) return;
+    if (!ca || ca.error || !Array.isArray(ca.features)) throw new Error('airspace query failed');
+    const items = [];
+    for (const f of ca.features) {
+      const a = f.attributes || {}, lt = String(a.LOCAL_TYPE || '');
+      const kind = a.CLASS === 'B' ? 'B' : a.CLASS === 'C' ? 'C' : a.CLASS === 'D' ? 'D' : /CLASS_E[234]/.test(lt) ? 'Esfc' : lt === 'CLASS_E5' ? 'Efloor' : null;
+      if (!kind || !f.geometry) continue;
+      items.push({kind, name: String(a.NAME || ''), icao: String(a.ICAO_ID || ''), lower: altOf(a.LOWER_VAL, a.LOWER_UOM, a.LOWER_CODE, true),
+        upper: altOf(a.UPPER_VAL, a.UPPER_UOM, a.UPPER_CODE), polys: ringsToPolys(f.geometry.rings)});
+    }
+    for (const f of (sua && Array.isArray(sua.features) ? sua.features : [])) {
+      const a = f.attributes || {};
+      if (!f.geometry) continue;
+      items.push({kind: 'SUA', name: String(a.NAME || ''), type: String(a.TYPE_CODE || ''), times: String(a.TIMESOFUSE || ''),
+        lower: altOf(a.LOWER_VAL, a.LOWER_UOM, a.LOWER_CODE, true), upper: altOf(a.UPPER_VAL, a.UPPER_UOM, a.UPPER_CODE), polys: ringsToPolys(f.geometry.rings)});
+    }
+    aspace = {items, at: Date.now(), sua: !!sua}; aspaceErr = ''; aspaceVer++; faceKey = '';
+    if (G3.viewer) { build3DAirspace(); if (/Airspace map/.test($('gMsg').textContent)) g3msg(''); }
+  } catch (e) {
+    if (seq !== aspaceSeq) return;
+    aspaceErr = 'Airspace map unavailable — retrying'; if (G3.viewer) g3msg(aspaceErr); later('aspace', loadAirspace, 120000);
+  }
+}
+function drawAirspace2D(f, G) {
+  if (!aspace) return;
+  const {cx, cy, R, k} = G;
+  f.save(); f.beginPath(); f.arc(cx, cy, R, 0, 7); f.clip(); f.lineWidth = 1.5;
+  for (const it of aspace.items) {
+    if (it.kind === 'Efloor') continue;
+    f.strokeStyle = alpha(ACOL[it.kind], it.kind === 'Esfc' ? .45 : .7);
+    f.setLineDash(it.kind === 'D' || it.kind === 'Esfc' ? [6, 4] : it.kind === 'SUA' ? [2, 3] : []);
+    for (const p of it.polys) {
+      f.beginPath();
+      p.outer.forEach(([lon, lat], i) => { const r = rel(lat, lon), x = cx + r.dx * k, y = cy - r.dy * k; i ? f.lineTo(x, y) : f.moveTo(x, y); });
+      f.closePath(); f.stroke();
+    }
+  }
+  f.restore(); f.setLineDash([]);
+}
+
+// ===================================================================== 3D view (CesiumJS)
+const G3 = {viewer: null, loading: null, ents: new Map(), ds: {}, imgLayer: null, google: null, baseH: 0, vx: 1, gridCells: null, gridSeq: 0,
+  layers: {air: true, sua: true, grid: true, zone: true, labels: true}};
+const CZ_VER = '1.146.0';
+const g3msg = t => { const el = $('gMsg'); if (el) el.textContent = t || ''; };
+const FT = 0.3048;
+const hMsl = ft => G3.baseH + (ft - cfg.elev) * FT * G3.vx;
+const hAgl = ft => G3.baseH + ft * FT * G3.vx;
+const hOf = a => a ? (a.ref === 'AGL' ? hAgl(a.ft) : hMsl(a.ft)) : G3.baseH;
+function loadScript(src) {
+  return new Promise((res, rej) => { const s = document.createElement('script'); s.src = src; s.onload = res; s.onerror = () => rej(new Error('load failed')); document.head.appendChild(s); });
+}
+async function loadCesium() {
+  if (window.Cesium) return;
+  for (const b of ['cesium/', `https://cdn.jsdelivr.net/npm/cesium@${CZ_VER}/Build/Cesium/`]) {
+    try {
+      if (b === 'cesium/') { const r = await fetch(b + 'Cesium.js', {method: 'HEAD'}); if (!r.ok) continue; }
+      window.CESIUM_BASE_URL = new URL(b, location.href).href;
+      await loadScript(b + 'Cesium.js');
+      if (window.Cesium) { const lk = document.createElement('link'); lk.rel = 'stylesheet'; lk.href = b + 'Widgets/widgets.css'; document.head.appendChild(lk); return; }
+    } catch (e) {}
+  }
+  throw new Error('Could not load the 3D engine. It needs an internet connection the first time (or a local copy in a "cesium" folder).');
+}
+
+// --- procedural aircraft models (glTF built in the browser; X = nose, Y = up, Z = span)
+function buildGltf(parts, colors) {
+  const groups = colors.map(() => ({pos: [], nor: [], idx: []}));
+  const rot = ([rx, ry, rz]) => {
+    const [a, b, c] = [rx, ry, rz].map(v => v * Math.PI / 180), ca = Math.cos(a), sa = Math.sin(a), cb = Math.cos(b), sb = Math.sin(b), cc = Math.cos(c), sc = Math.sin(c);
+    const X = v => [v[0], v[1] * ca - v[2] * sa, v[1] * sa + v[2] * ca], Y = v => [v[0] * cb + v[2] * sb, v[1], -v[0] * sb + v[2] * cb], Z = v => [v[0] * cc - v[1] * sc, v[0] * sc + v[1] * cc, v[2]];
+    return v => Z(Y(X(v)));
+  };
+  for (const p of parts) {
+    const g = groups[p.m || 0], R = rot(p.r || [0, 0, 0]), h = p.s.map(v => v / 2);
+    for (let ax = 0; ax < 3; ax++) for (const sg of [1, -1]) {
+      const u = (ax + 1) % 3, w = (ax + 2) % 3, n = [0, 0, 0]; n[ax] = sg;
+      let cs = [[-1, -1], [1, -1], [1, 1], [-1, 1]].map(([a, b]) => { const v = [0, 0, 0]; v[ax] = sg * h[ax]; v[u] = a * h[u]; v[w] = b * h[w]; return v; });
+      const e1 = cs[1].map((v, i) => v - cs[0][i]), e2 = cs[2].map((v, i) => v - cs[0][i]);
+      const cr = [e1[1] * e2[2] - e1[2] * e2[1], e1[2] * e2[0] - e1[0] * e2[2], e1[0] * e2[1] - e1[1] * e2[0]];
+      if (cr[0] * n[0] + cr[1] * n[1] + cr[2] * n[2] < 0) cs = cs.reverse();
+      const base = g.pos.length / 3, rn = R(n);
+      for (const c of cs) { const v = R(c); g.pos.push(v[0] + p.c[0], v[1] + p.c[1], v[2] + p.c[2]); g.nor.push(...rn); }
+      g.idx.push(base, base + 1, base + 2, base, base + 2, base + 3);
+    }
+  }
+  const chunks = [], views = [], accs = [], prims = [];
+  let off = 0;
+  const addView = (arr, target) => { const b = arr.buffer; chunks.push(b); const pad = (4 - b.byteLength % 4) % 4; if (pad) chunks.push(new ArrayBuffer(pad));
+    views.push({buffer: 0, byteOffset: off, byteLength: b.byteLength, target}); off += b.byteLength + pad; return views.length - 1; };
+  groups.forEach((g, i) => {
+    if (!g.idx.length) return;
+    const P = new Float32Array(g.pos), N = new Float32Array(g.nor), I = new Uint16Array(g.idx);
+    const mn = [Infinity, Infinity, Infinity], mx = [-Infinity, -Infinity, -Infinity];
+    for (let j = 0; j < P.length; j += 3) for (let a = 0; a < 3; a++) { mn[a] = Math.min(mn[a], P[j + a]); mx[a] = Math.max(mx[a], P[j + a]); }
+    accs.push({bufferView: addView(P, 34962), componentType: 5126, count: P.length / 3, type: 'VEC3', min: mn, max: mx});
+    accs.push({bufferView: addView(N, 34962), componentType: 5126, count: N.length / 3, type: 'VEC3'});
+    accs.push({bufferView: addView(I, 34963), componentType: 5123, count: I.length, type: 'SCALAR'});
+    prims.push({attributes: {POSITION: accs.length - 3, NORMAL: accs.length - 2}, indices: accs.length - 1, material: i});
+  });
+  const bytes = new Uint8Array(off); let o = 0;
+  for (const c of chunks) { bytes.set(new Uint8Array(c), o); o += c.byteLength; }
+  let bin = ''; for (let i = 0; i < bytes.length; i += 8192) bin += String.fromCharCode.apply(null, bytes.subarray(i, i + 8192));
+  const hex = c => [1, 3, 5].map(i => (parseInt(c.slice(i, i + 2), 16) / 255) ** 2.2);
+  const gltf = {asset: {version: '2.0', generator: 'flight-deck'}, scene: 0, scenes: [{nodes: [0]}], nodes: [{mesh: 0}], meshes: [{primitives: prims}],
+    materials: colors.map(c => ({pbrMetallicRoughness: {baseColorFactor: [...hex(c), 1], metallicFactor: 0.15, roughnessFactor: 0.6}, doubleSided: true})),
+    accessors: accs, bufferViews: views, buffers: [{byteLength: off, uri: 'data:application/octet-stream;base64,' + btoa(bin)}]};
+  return URL.createObjectURL(new Blob([JSON.stringify(gltf)], {type: 'model/gltf+json'}));
+}
+const BODY = '#eef2f4', DARK = '#26292c', GLASS = '#3d5f74';
+const MODEL_DEFS = {
+  light: {colors: [BODY, '#2f6fd0', DARK, GLASS], parts: [
+    {c: [0, 0, 0], s: [6.8, 1.25, 1.15]}, {c: [3.7, -0.05, 0], s: [0.9, 1.0, 1.0]}, {c: [0.6, 0.78, 0], s: [1.5, 0.14, 11]},
+    {c: [-3.4, 0.15, 0], s: [0.9, 0.08, 3.4]}, {c: [-3.5, 0.85, 0], s: [1.1, 1.4, 0.1], m: 1}, {c: [4.2, -0.05, 0], s: [0.06, 1.9, 0.18], m: 2},
+    {c: [1.2, 0.3, 0], s: [1.6, 0.45, 1.18], m: 3}, {c: [0, -0.1, 0], s: [6.82, 0.18, 1.17], m: 1},
+    {c: [1.0, -0.95, 1.1], s: [0.5, 0.5, 0.15], m: 2}, {c: [1.0, -0.95, -1.1], s: [0.5, 0.5, 0.15], m: 2}]},
+  jet: {colors: [BODY, '#8f9aa3', DARK, GLASS, '#2f6fd0'], parts: [
+    {c: [0, 0, 0], s: [30, 3.6, 3.6]}, {c: [15.8, -0.2, 0], s: [1.8, 3, 3]}, {c: [14.6, 0.9, 0], s: [2, 0.8, 2.9], m: 3},
+    {c: [-0.5, -1.1, -8.5], s: [4.5, 0.35, 15], r: [0, 25, 0]}, {c: [-0.5, -1.1, 8.5], s: [4.5, 0.35, 15], r: [0, -25, 0]},
+    {c: [2, -2.3, -5.5], s: [3.4, 1.6, 1.6], m: 1}, {c: [2, -2.3, 5.5], s: [3.4, 1.6, 1.6], m: 1},
+    {c: [-13.5, 0.5, -3], s: [2.4, 0.2, 5.5], r: [0, 25, 0]}, {c: [-13.5, 0.5, 3], s: [2.4, 0.2, 5.5], r: [0, -25, 0]},
+    {c: [-13, 3.6, 0], s: [4.2, 5, 0.35], r: [0, 0, 25], m: 4}, {c: [0, -0.6, 0], s: [30.05, 0.4, 3.62], m: 4}]},
+  heli: {colors: ['#d94b3d', DARK, GLASS, BODY], parts: [
+    {c: [0, 0, 0], s: [3.4, 1.9, 1.7]}, {c: [1.3, 0.3, 0], s: [1.2, 1.2, 1.75], m: 2}, {c: [-3.8, 0.4, 0], s: [4.6, 0.4, 0.4]},
+    {c: [-6, 1, 0], s: [0.7, 1.3, 0.1]}, {c: [-6, 1.2, 0.2], s: [1.3, 0.15, 0.05], m: 1}, {c: [0, 1.15, 0], s: [0.2, 0.5, 0.2], m: 1},
+    {c: [0, 1.4, 0], s: [10.5, 0.06, 0.32], m: 1}, {c: [0, 1.4, 0], s: [10.5, 0.06, 0.32], r: [0, 90, 0], m: 1},
+    {c: [0, -1.15, 0.8], s: [3.4, 0.12, 0.12], m: 1}, {c: [0, -1.15, -0.8], s: [3.4, 0.12, 0.12], m: 1}, {c: [0, -0.3, 0], s: [3.42, 0.25, 1.72], m: 3}]},
+  glider: {colors: [BODY, GLASS, '#d94b3d'], parts: [
+    {c: [0, 0, 0], s: [7, 0.85, 0.7]}, {c: [1.5, 0.4, 0], s: [1.4, 0.4, 0.6], m: 1}, {c: [0.4, 0.35, 0], s: [0.95, 0.1, 17]},
+    {c: [0.4, 0.36, 8.2], s: [0.96, 0.1, 0.6], m: 2}, {c: [0.4, 0.36, -8.2], s: [0.96, 0.1, 0.6], m: 2},
+    {c: [-3.2, 0.7, 0], s: [0.9, 1.2, 0.08]}, {c: [-3.4, 1.3, 0], s: [0.7, 0.06, 2.6]}]},
+  para: {colors: ['#ff8a00', DARK, '#ffd23f'], parts: [
+    {c: [0, 6, 0], s: [2.4, 0.35, 3.6]}, {c: [0, 5.5, 3.3], s: [2.4, 0.35, 3.2], r: [25, 0, 0], m: 2}, {c: [0, 5.5, -3.3], s: [2.4, 0.35, 3.2], r: [-25, 0, 0], m: 2},
+    {c: [0, 4.5, 5.6], s: [2.4, 0.35, 1.8], r: [55, 0, 0]}, {c: [0, 4.5, -5.6], s: [2.4, 0.35, 1.8], r: [-55, 0, 0]},
+    {c: [0, 0, 0], s: [0.6, 1.2, 0.5], m: 1}, {c: [0, 3, 2], s: [0.03, 6, 0.03], r: [-35, 0, 0], m: 1}, {c: [0, 3, -2], s: [0.03, 6, 0.03], r: [35, 0, 0], m: 1}]},
+  balloon: {colors: ['#e2483d', '#ffd23f', '#7a5230'], parts: [
+    ...[[8, 10, 4], [12, 14, 4], [16, 15, 4], [20, 13, 4], [23, 8, 2]].flatMap(([y, w, h], i) => [
+      {c: [0, y, 0], s: [w, h, w * 0.41], m: i % 2}, {c: [0, y, 0], s: [w, h, w * 0.41], r: [0, 45, 0], m: i % 2},
+      {c: [0, y, 0], s: [w, h, w * 0.41], r: [0, 90, 0], m: i % 2}, {c: [0, y, 0], s: [w, h, w * 0.41], r: [0, 135, 0], m: i % 2}]),
+    {c: [0, 0, 0], s: [1.5, 1.2, 1.5], m: 2}]},
+  uav: {colors: [DARK, '#9aa4ab', '#3dff8a'], parts: [
+    {c: [0, 0, 0], s: [0.45, 0.18, 0.45]}, {c: [0, 0.02, 0], s: [1.4, 0.05, 0.07], r: [0, 45, 0], m: 1}, {c: [0, 0.02, 0], s: [1.4, 0.05, 0.07], r: [0, -45, 0], m: 1},
+    ...[[1, 1], [1, -1], [-1, 1], [-1, -1]].map(([a, b]) => ({c: [a * 0.5, 0.1, b * 0.5], s: [0.45, 0.02, 0.45], m: 1})), {c: [0.25, 0, 0], s: [0.06, 0.06, 0.2], m: 2}]},
+  unknown: {colors: ['#c8d0d6', DARK], parts: [
+    {c: [0, 0, 0], s: [6, 1, 1]}, {c: [-0.5, 0, 0], s: [2, 0.12, 8]}, {c: [-2.8, 0.6, 0], s: [0.9, 1.2, 0.1], m: 1}]}
+};
+MODEL_DEFS.heavy = {colors: MODEL_DEFS.jet.colors, parts: [...MODEL_DEFS.jet.parts, {c: [3, -2.3, -11], s: [3.4, 1.6, 1.6], m: 1}, {c: [3, -2.3, 11], s: [3.4, 1.6, 1.6], m: 1}]
+  .map(p => ({...p, c: p.c.map(v => v * 1.7), s: p.s.map(v => v * 1.7)}))};
+const modelUrls = {};
+const modelUrl = k => modelUrls[k] || (modelUrls[k] = buildGltf(MODEL_DEFS[k].parts, MODEL_DEFS[k].colors));
+const KIND_NAME = {light: 'Light aircraft', jet: 'Jet', heavy: 'Heavy jet', heli: 'Helicopter', glider: 'Glider', para: 'Paraglider / ultralight', balloon: 'Balloon', uav: 'Drone', unknown: 'Aircraft'};
+function kindOf(p) {
+  const c = String(p.cat || '').toUpperCase(), t = String(p.type || '').toUpperCase();
+  const byCat = {A1: 'light', A2: 'light', A3: 'jet', A4: 'heavy', A5: 'heavy', A6: 'jet', A7: 'heli', B1: 'glider', B2: 'balloon', B3: 'para', B4: 'para', B6: 'uav'}[c];
+  if (byCat) return byCat;                                       // the transponder's emitter category is the best signal
+  if (/^(R22|R44|R66|EC\d\d|H\d{2,3}|AS3\d|AS5\d|AS6\d|B06|B407|B429|B412|BK17|S76|S92|UH\d|AH\d|CH\d|MD5\d|MD9\d|A109|A119|A139|A169|AW\d{3})$/.test(t)) return 'heli';
+  if (/^(GLID|ASK\d+|DG\d+|LS\d|ASW\d+|ASG\d+|DUOD|ARCP|JANU|VENT)/.test(t)) return 'glider';
+  if (/^(PARA|ULAC)/.test(t)) return 'para';
+  if (/^BALL/.test(t)) return 'balloon';
+  if (/^(B74\w|B77\w|B78\w|B76\w|A33\d|A34\d|A35\w|A38\d|MD11|DC10|C5M|C17|C130|C30J|KC\d+)$/.test(t)) return 'heavy';
+  if (/^(B7[0-5]\w|B3[89]\w|A3[12]\w|A2\w\w|E1[79]\d|E2\d\d|E75\w|E7\w|CRJ\d|CL[36]\d|GLF\d|GLEX|C5[0-9]\w|C6\d\w|C7\d\w|LJ\d\d|FA\d\w|E5[05]\w|DH8\w|AT[47]\d|MD8\d)$/.test(t)) return 'jet';
+  if (/^(PC12|TBM\d|BE9\w|BE20|B350|C208|P46T|C1\d\d|C2\d\d|PA\d\d|P28\w|SR2\d|BE\d\d|M20\w|DA\d\d|AT\d\w|AA5|RV\d+|T6|C3\d\d|C4\d\d)$/.test(t)) return 'light';
+  return 'unknown';
+}
+
+// --- viewer
+function setImagery() {
+  const C = Cesium, v = G3.viewer;
+  if (G3.imgLayer) { v.imageryLayers.remove(G3.imgLayer, true); G3.imgLayer = null; }
+  const url = cfg.imagery === 'esri' ? 'https://server.arcgisonline.com/ArcGIS/rest/services/World_Imagery/MapServer'
+    : 'https://basemap.nationalmap.gov/arcgis/rest/services/USGSImageryOnly/MapServer';
+  const layer = C.ImageryLayer.fromProviderAsync(C.ArcGisMapServerImageryProvider.fromUrl(url));
+  layer.errorEvent.addEventListener(() => g3msg('Satellite imagery unavailable — showing plain ground.'));
+  G3.imgLayer = v.imageryLayers.add(layer);
+}
+async function setGoogle() {
+  const C = Cesium, v = G3.viewer, seq = G3.gseq = (G3.gseq || 0) + 1;
+  if (G3.google) { v.scene.primitives.remove(G3.google); G3.google = null; v.scene.globe.show = true; G3.baseH = 0; }
+  if (!cfg.gkey) { if (/Google/.test($('gMsg').textContent)) g3msg(''); return; }
+  try {
+    g3msg('Loading Google photorealistic 3D tiles…');
+    const ts = await C.createGooglePhotorealistic3DTileset({key: cfg.gkey, onlyUsingWithGoogleGeocoder: true});
+    if (seq !== G3.gseq) { ts.destroy(); return; }
+    G3.google = v.scene.primitives.add(ts);
+    v.scene.globe.show = false;
+    const [c] = await v.scene.sampleHeightMostDetailed([C.Cartographic.fromDegrees(cfg.lon, cfg.lat)]);
+    if (seq !== G3.gseq) return;
+    G3.baseH = c && isFinite(c.height) ? c.height : cfg.elev * FT - 30;   // fallback: MSL plus a typical CA geoid offset
+    g3msg(''); rebuild3DStatic(); resetCam();
+  } catch (e) { if (seq !== G3.gseq) return; g3msg('Google 3D tiles failed (check the API key) — using satellite imagery.'); v.scene.globe.show = true; G3.baseH = 0; }
+}
+async function init3D() {
+  if (G3.viewer) return;
+  if (G3.loading) return G3.loading;
+  G3.loading = (async () => {
+    g3msg('Loading 3D engine…');
+    await loadCesium();
+    const C = Cesium;
+    const v = new C.Viewer('czc', {baseLayer: false, baseLayerPicker: false, geocoder: false, homeButton: false, sceneModePicker: false,
+      navigationHelpButton: false, animation: false, timeline: false, fullscreenButton: false, infoBox: false, selectionIndicator: false,
+      terrainProvider: new C.EllipsoidTerrainProvider(), targetFrameRate: 30, msaaSamples: 1, orderIndependentTranslucency: false});
+    G3.viewer = v; v.useDefaultRenderLoop = view === '3d';
+    v.scene.globe.baseColor = C.Color.fromCssColorString('#1a2a20');
+    v.scene.screenSpaceCameraController.minimumZoomDistance = 120;
+    v.scene.screenSpaceCameraController.maximumZoomDistance = 250000;
+    v.scene.globe.enableLighting = false;
+    for (const k of ['grid', 'air', 'sua', 'zone', 'traffic']) { G3.ds[k] = new C.CustomDataSource(k); v.dataSources.add(G3.ds[k]); }
+    setImagery();
+    new C.ScreenSpaceEventHandler(v.scene.canvas).setInputAction(ev => {
+      const hit = v.scene.pick(ev.position), id = hit && hit.id && hit.id._pid;
+      sel = id && sel !== id ? id : null; render();
+    }, C.ScreenSpaceEventType.LEFT_CLICK);
+    applyLayers(); rebuild3DStatic(); resetCam(); sync3D();
+    if (cfg.gkey) setGoogle();
+    loadGrid();
+    g3msg('');
+  })().catch(e => { g3msg(e.message); G3.loading = null; });
+  return G3.loading;
+}
+function resetCam(top) {
+  const C = Cesium;
+  G3.viewer.camera.lookAt(C.Cartesian3.fromDegrees(cfg.lon, cfg.lat, G3.baseH),
+    new C.HeadingPitchRange(0, C.Math.toRadians(top ? -89.9 : -28), top ? 30000 : 16000));
+}
+function applyLayers() {
+  if (!G3.viewer) return;
+  G3.ds.air.show = G3.layers.air; G3.ds.sua.show = G3.layers.sua; G3.ds.grid.show = G3.layers.grid; G3.ds.zone.show = G3.layers.zone;
+  for (const ds of Object.values(G3.ds)) for (const e of ds.entities.values) if (e.label) e.label.show = G3.layers.labels;
+  document.querySelectorAll('#gBar [data-l]').forEach(b => b.setAttribute('aria-pressed', !!G3.layers[b.dataset.l]));
+  $('gVx').setAttribute('aria-pressed', G3.vx > 1);
+}
+const ring = (nm, h, n = 128) => {
+  const pts = [], la = cfg.lat * Math.PI / 180;
+  for (let i = 0; i <= n; i++) { const a = i / n * Math.PI * 2; pts.push(cfg.lon + Math.sin(a) * nm / (60 * Math.cos(la)), cfg.lat + Math.cos(a) * nm / 60, h); }
+  return Cesium.Cartesian3.fromDegreesArrayHeights(pts);
+};
+const lbl = (text, color, extra) => ({text, font: '600 13px "B612 Mono", monospace', fillColor: Cesium.Color.fromCssColorString(color),
+  outlineColor: Cesium.Color.BLACK, outlineWidth: 3, style: Cesium.LabelStyle.FILL_AND_OUTLINE, showBackground: true,
+  backgroundColor: Cesium.Color.fromCssColorString('#050a07').withAlpha(0.7), disableDepthTestDistance: Number.POSITIVE_INFINITY, show: G3.layers.labels, ...extra});
+function rebuild3DStatic() {
+  if (!G3.viewer) return;
+  const C = Cesium, z = G3.ds.zone.entities, ceilH = hAgl(cfg.ceil), r = cfg.zoneNm * 1852;
+  z.removeAll();
+  z.add({position: C.Cartesian3.fromDegrees(cfg.lon, cfg.lat, (G3.baseH + ceilH) / 2),
+    cylinder: {length: ceilH - G3.baseH, topRadius: r, bottomRadius: r, material: C.Color.fromCssColorString('#3dff8a').withAlpha(0.13),
+      outline: true, outlineColor: C.Color.fromCssColorString('#3dff8a').withAlpha(0.7), numberOfVerticalLines: 24}});
+  z.add({position: C.Cartesian3.fromDegrees(cfg.lon, cfg.lat, ceilH), label: lbl(`Your zone · 0–${cfg.ceil} ft AGL`, '#3dff8a', {pixelOffset: new C.Cartesian2(0, -18)})});
+  z.add({position: C.Cartesian3.fromDegrees(cfg.lon, cfg.lat, G3.baseH + 3), model: {uri: modelUrl('uav'), minimumPixelSize: 34, maximumScale: 60}});
+  const rings = [[1, '#3dff8a', .35], [2, '#3dff8a', .35], [5, '#3dff8a', .35], [10, '#3dff8a', .3], [20, '#3dff8a', .25], [cfg.aN, '#ff4040', .8], [cfg.cN, '#ffb020', .7]];
+  for (const [nm, col, a] of rings) {
+    z.add({polyline: {positions: ring(nm, G3.baseH + 2), width: col === '#3dff8a' ? 1 : 2, material: C.Color.fromCssColorString(col).withAlpha(a), arcType: C.ArcType.NONE}});
+    if (col === '#3dff8a') z.add({position: C.Cartesian3.fromDegrees(cfg.lon, cfg.lat - nm / 60, G3.baseH + 2),
+      label: lbl(nm + ' NM', '#3dff8a', {font: '12px "B612 Mono", monospace', showBackground: false})});
+  }
+  build3DAirspace(); buildGrid3D();
+}
+function build3DAirspace() {
+  if (!G3.viewer) return;
+  const C = Cesium, A = G3.ds.air.entities, S = G3.ds.sua.entities;
+  A.removeAll(); S.removeAll();
+  if (!aspace) return;
+  for (const it of aspace.items) {
+    const col = C.Color.fromCssColorString(ACOL[it.kind]);
+    let lo = hOf(it.lower), hi = hOf(it.upper);
+    if (it.kind === 'Efloor') hi = lo + 25 * G3.vx;                         // thin sheet: Class E begins here
+    if (it.kind === 'Esfc') hi = Math.min(hi, hAgl(2500));                   // surface E: show the lower part only
+    if (hi <= lo) hi = lo + 30;
+    const fillA = {B: .10, C: .10, D: .12, Esfc: .07, Efloor: .045, SUA: .12}[it.kind];
+    const coll = it.kind === 'SUA' ? S : A;
+    for (const p of it.polys) {
+      const hier = new C.PolygonHierarchy(C.Cartesian3.fromDegreesArray(p.outer.flat()), p.holes.map(h => new C.PolygonHierarchy(C.Cartesian3.fromDegreesArray(h.flat()))));
+      coll.add({polygon: {hierarchy: hier, height: lo, extrudedHeight: hi, material: col.withAlpha(fillA), outline: true, outlineColor: col.withAlpha(it.kind === 'Efloor' ? 0.3 : 0.55)}});
+    }
+    if (it.kind !== 'Efloor' && it.polys.length) {
+      const o = it.polys[0].outer; let sx = 0, sy = 0; for (const [x, y] of o) { sx += x; sy += y; }
+      const nm = it.kind === 'SUA' ? `${it.name} (${({R: 'restricted', MOA: 'MOA', M: 'MOA', A: 'alert', P: 'prohibited', W: 'warning', D: 'danger'})[it.type] || it.type})`
+        : it.kind === 'Esfc' ? `${it.icao || it.name} Class E surface` : `${it.icao || it.name} Class ${it.kind}`;
+      coll.add({position: C.Cartesian3.fromDegrees(sx / o.length, sy / o.length, hi),
+        label: lbl(`${nm} · ${it.lower ? it.lower.txt : '?'}–${it.upper ? it.upper.txt : '?'}`, ACOL[it.kind],
+          {distanceDisplayCondition: new C.DistanceDisplayCondition(0, 60000), scale: 0.9})});
+    }
+  }
+}
+const GRID_COL = c => c <= 0 ? '#ff4040' : c <= 100 ? '#ff7a3d' : c <= 200 ? '#ffb020' : c < 400 ? '#d8e04a' : '#3dff8a';
+async function loadGrid() {
+  const seq = ++G3.gridSeq, d = 0.3, dl = d / Math.cos(cfg.lat * Math.PI / 180), cells = [];
+  try {
+    for (let off = 0; off < 8000; off += 2000) {
+      const j = await getJSON(AGS + 'FAA_UAS_FacilityMap_Data/FeatureServer/0/query?' + new URLSearchParams({geometry: [cfg.lon - dl, cfg.lat - d, cfg.lon + dl, cfg.lat + d].join(','),
+        geometryType: 'esriGeometryEnvelope', inSR: '4326', spatialRel: 'esriSpatialRelIntersects', outFields: 'CEILING', returnGeometry: 'true', outSR: '4326',
+        geometryPrecision: '5', orderByFields: 'OBJECTID', resultOffset: String(off), resultRecordCount: '2000', f: 'json'}), 20000);
+      if (seq !== G3.gridSeq) return;
+      if (j.error || !Array.isArray(j.features)) throw new Error('grid');
+      for (const f of j.features) {
+        const r = f.geometry && f.geometry.rings && f.geometry.rings[0]; if (!r) continue;
+        const xs = r.map(p => p[0]), ys = r.map(p => p[1]);
+        cells.push({w: Math.min(...xs), s: Math.min(...ys), e: Math.max(...xs), n: Math.max(...ys), c: Number(f.attributes.CEILING)});
+      }
+      if (!j.exceededTransferLimit) break;
+    }
+    G3.gridCells = cells; buildGrid3D(); if (/LAANC grid/.test($('gMsg').textContent)) g3msg('');
+  } catch (e) { if (seq === G3.gridSeq) { g3msg('LAANC grid unavailable'); later('grid', loadGrid, 120000); } }
+}
+function buildGrid3D() {
+  if (!G3.viewer || !G3.gridCells) return;
+  const C = Cesium, E = G3.ds.grid.entities;
+  E.removeAll();
+  for (const g of G3.gridCells) {
+    const col = C.Color.fromCssColorString(GRID_COL(g.c));
+    E.add({rectangle: {coordinates: C.Rectangle.fromDegrees(g.w, g.s, g.e, g.n), height: G3.baseH, extrudedHeight: hAgl(Math.max(g.c, 15)),
+      material: col.withAlpha(0.2), outline: false}});
+  }
+}
+// --- live traffic in 3D
+function deadReckon(s) {
+  let lat = s.lat, lon = s.lon;
+  if (s.trk != null && s.gs > 0 && !(mode === 'lost' || trafficHealth())) {   // no extrapolation on a stale feed
+    const dt = Math.min(12, (performance.now() - s.t) / 1000), d = s.gs * dt / 3600, a = s.trk * Math.PI / 180;
+    lat += d * Math.cos(a) / 60; lon += d * Math.sin(a) / (60 * Math.cos(lat * Math.PI / 180));
+  }
+  return Cesium.Cartesian3.fromDegrees(lon, lat, hMsl(s.alt));
+}
+function planeLabel(p) {
+  const agl = p.ground ? 0 : p.alt == null ? null : r0(p.alt - cfg.elev), altTxt = agl == null ? 'alt ?' : agl.toLocaleString() + ' ft';
+  if (p.lvl === 'normal' && p.id !== sel) return `${p.cs}  ${p.dist.toFixed(1)} NM · ${altTxt}`;
+  const relTxt = agl == null ? 'altitude unknown' : agl <= cfg.ceil ? `${altTxt} AGL — AT YOUR HEIGHT` : `${altTxt} AGL (${(agl - cfg.ceil).toLocaleString()} ft above your ceiling)`;
+  return `${p.cs} · ${KIND_NAME[kindOf(p)]}${p.type ? ' ' + p.type : ''}\n${p.dist.toFixed(1)} NM ${card(p.brg)} · ${relTxt}`;
+}
+function sync3D() {
+  if (!G3.viewer || view !== '3d') return;
+  const C = Cesium, T = G3.ds.traffic.entities, seen = new Set(), now = performance.now(), dim = mode === 'lost' || !!trafficHealth();
+  for (const p of planes) {
+    seen.add(p.id);
+    const kind = kindOf(p), colCss = p.lvl === 'alert' ? '#ff4040' : p.lvl === 'caution' ? '#ffb020' : '#ffffff';
+    let e = G3.ents.get(p.id);
+    if (!e) {
+      e = {snap: null};
+      e.main = T.add({position: new C.CallbackPositionProperty(() => deadReckon(e.snap), false),
+        orientation: new C.CallbackProperty(() => C.Transforms.headingPitchRollQuaternion(deadReckon(e.snap),
+          new C.HeadingPitchRoll(C.Math.toRadians(e.snap.trk ?? 0), 0, 0) /* glTF +X nose maps to north at heading 0 */), false),
+        model: {uri: modelUrl(kind), minimumPixelSize: 56, maximumScale: 400},
+        label: lbl('', '#ffffff', {pixelOffset: new C.Cartesian2(0, -44), scale: 0.95, scaleByDistance: new C.NearFarScalar(3000, 1, 60000, 0.6)}),
+        polyline: {positions: new C.CallbackProperty(() => { const top = deadReckon(e.snap), c = C.Cartographic.fromCartesian(top);
+          return [C.Cartesian3.fromRadians(c.longitude, c.latitude, G3.baseH), top]; }, false), width: 1, arcType: C.ArcType.NONE,
+          material: C.Color.WHITE.withAlpha(0.45)}});
+      e.trail = T.add({polyline: {positions: [], width: 2, arcType: C.ArcType.NONE, material: C.Color.WHITE.withAlpha(0.4)}});
+      e.main._pid = p.id; e.kind = kind;
+      G3.ents.set(p.id, e);
+    }
+    const alt = p.ground ? cfg.elev : (p.alt ?? cfg.elev);
+    if (!e.snap || e.snap.lat !== p.lat || e.snap.lon !== p.lon || e.snap.alt !== alt)
+      e.snap = {lat: p.lat, lon: p.lon, alt, gs: p.gs, trk: p.trk, t: now - Math.min(10, p.age || 0) * 1000};
+    if (e.kind !== kind) { e.main.model.uri = modelUrl(kind); e.kind = kind; }
+    const col = C.Color.fromCssColorString(colCss);
+    e.main.model.color = col.withAlpha(dim ? 0.5 : 1);
+    e.main.model.colorBlendMode = C.ColorBlendMode.MIX;
+    e.main.model.colorBlendAmount = p.lvl === 'normal' ? 0 : 0.6;
+    e.main.model.silhouetteColor = C.Color.fromCssColorString('#8fd3ff');
+    e.main.model.silhouetteSize = p.id === sel ? 2.5 : 0;
+    e.main.label.text = planeLabel(p);
+    e.main.label.fillColor = col;
+    e.main.label.show = G3.layers.labels;
+    e.main.polyline.material = col.withAlpha(0.5);
+    const trs = trails.get(p.id) || [], tkey = [trs.length, trs.length ? trs[trs.length - 1].join() : '', p.lvl, G3.vx, G3.baseH, cfg.elev].join(':');
+    if (e.tkey !== tkey) {
+      e.tkey = tkey;
+      const tr = trs.flatMap(([la, lo, al]) => [lo, la, hMsl(al ?? cfg.elev)]);
+      e.trail.polyline.positions = tr.length >= 6 ? C.Cartesian3.fromDegreesArrayHeights(tr) : [];
+      e.trail.polyline.material = col.withAlpha(0.35);
+    }
+  }
+  for (const [id, e] of G3.ents) if (!seen.has(id)) { T.remove(e.main); T.remove(e.trail); G3.ents.delete(id); }
+  $('gHud').textContent = isDemo() ? 'DEMO TRAFFIC' : isNet() && !dim ? (localLost ? 'LOCAL RECEIVER LOST · INTERNET ADS-B ONLY' : 'INTERNET ADS-B · MAY MISS LOW TRAFFIC') : mode === 'none' ? (cfg.src ? 'NO ADS-B FEED' : 'NO ADS-B RECEIVER') : dim ? 'TRAFFIC DATA STALE' : '';
+}
+function set3DActive(on) {
+  if (!G3.viewer) return;
+  G3.viewer.useDefaultRenderLoop = on;
+  if (on) { G3.viewer.resize(); sync3D(); }
+}
+
+// ===================================================================== camera
+let camStream = null;
+const vid = $('vid'), vframe = $('vframe'), camMsg = t => { $('camMsg').textContent = t || ''; };
+function stopVideo() { if (vid.getAttribute('src')) { vid.removeAttribute('src'); vid.load(); } }
+function stopFrame() { if (vframe.getAttribute('src')) vframe.removeAttribute('src'); }
+let lastCamUrl = null;
+function camRender() {
+  const cu = camStream ? 'capture' : cfg.video.trim();
+  if (cu !== lastCamUrl) { camMsg(''); lastCamUrl = cu; }
+  vid.hidden = true; vframe.hidden = true; $('camStop').hidden = !camStream;
+  if (camStream) { stopVideo(); stopFrame(); vid.srcObject = camStream; vid.hidden = false; $('camEmpty').hidden = true; vid.play().catch(() => {}); return; }
+  vid.srcObject = null;
+  const u = cfg.video.trim();
+  if (!u) { $('camEmpty').hidden = false; stopVideo(); stopFrame(); return; }
+  if (!/^https?:\/\//i.test(u)) { $('camEmpty').hidden = false; stopVideo(); stopFrame(); camMsg('Stream URL must start with http:// or https://'); return; }
+  $('camEmpty').hidden = true;
+  if (/\.(m3u8|mp4|webm)(\?|$)/i.test(u)) { stopFrame(); if (vid.getAttribute('src') !== u) vid.src = u; vid.hidden = false; vid.play().catch(() => {}); }
+  else { stopVideo(); if (vframe.getAttribute('src') !== u) vframe.src = u; vframe.hidden = false; }
+}
+vid.addEventListener('error', () => { if (!camStream && cfg.video) camMsg(/m3u8/i.test(cfg.video) ? 'This browser can’t play HLS directly. Use the MediaMTX page URL instead (port 8889 WebRTC or 8888 HLS).' : 'Stream failed to load. Check the URL and that the Pi is reachable.'); });
+vid.addEventListener('playing', () => camMsg(''));
+$('camCap').onclick = async () => {
+  camMsg('');
+  if (!navigator.mediaDevices || !navigator.mediaDevices.getUserMedia) { camMsg('Capture devices need this page on https or localhost (open it on the Pi itself at http://localhost).'); return; }
+  try { camStream = await navigator.mediaDevices.getUserMedia({video: {width: {ideal: 1920}, height: {ideal: 1080}}, audio: false}); camRender(); }
+  catch (e) { camMsg(e.name === 'NotAllowedError' ? 'Camera permission was blocked for this page.' : e.name === 'NotFoundError' ? 'No capture device found. Plug in the HDMI capture dongle.' : 'Could not open the capture device (' + e.name + ').'); }
+};
+$('camStop').onclick = () => { if (camStream) camStream.getTracks().forEach(t => t.stop()); camStream = null; camRender(); };
+$('camSet').onclick = () => { document.querySelector('details').open = true; $('fVid').focus(); };
+$('camFull').onclick = () => { const el = $('center'); try { (document.fullscreenElement ? document.exitFullscreen() : el.requestFullscreen()).catch(() => camMsg('Full screen is blocked here.')); } catch (e) { camMsg('Full screen is blocked here.'); } };
+
+// ===================================================================== controls
+let view = 'scope';
+function setView(v) {
+  view = v; const m = $('main'); m.classList.toggle('v-cam', v === 'cam'); m.classList.toggle('v-3d', v === '3d');
+  $('vScope').setAttribute('aria-pressed', v === 'scope'); $('v3d').setAttribute('aria-pressed', v === '3d'); $('vCam').setAttribute('aria-pressed', v === 'cam');
+  store.set('deckView', v); if (v === 'cam') camRender();
+  if (v === '3d') init3D().then(() => set3DActive(view === '3d')); else set3DActive(false);
+}
+$('vScope').onclick = () => setView('scope'); $('v3d').onclick = () => setView('3d'); $('vCam').onclick = () => setView('cam');
+$('gBar').addEventListener('click', e => {
+  const b = e.target.closest('button'); if (!b || !G3.viewer) return;
+  if (b.dataset.l) { G3.layers[b.dataset.l] = !G3.layers[b.dataset.l]; applyLayers(); sync3D(); }
+  else if (b.id === 'gVx') { G3.vx = G3.vx > 1 ? 1 : 3; applyLayers(); rebuild3DStatic(); }
+  else if (b.id === 'gTop') resetCam(true);
+  else if (b.id === 'gReset') resetCam(false);
+});
+function setRange(i) { lastDraw = 0; rangeIx = Math.max(0, Math.min(RANGES.length - 1, i)); $('rngLbl').textContent = RANGES[rangeIx] + ' NM'; render(); }
+$('rngIn').onclick = () => setRange(rangeIx - 1);
+$('rngOut').onclick = () => setRange(rangeIx + 1);
+document.addEventListener('keydown', e => { if (e.target.tagName === 'INPUT') return; if (e.key === '+' || e.key === '=') setRange(rangeIx - 1); if (e.key === '-') setRange(rangeIx + 1); });
+cv.addEventListener('click', e => {
+  const b = cv.getBoundingClientRect(), mx = e.clientX - b.left, my = e.clientY - b.top, G = geom();
+  let best = null, bd = 24;
+  for (const p of planes) {
+    if (!visible(p, G)) continue;
+    const x = G.cx + p.dx * G.k, y = G.cy - p.dy * G.k;
+    if (Math.hypot(x - G.cx, y - G.cy) > G.R) continue;
+    const d = Math.hypot(x - mx, y - my); if (d < bd) { bd = d; best = p.id; }
+  }
+  sel = best; lastDraw = 0; render();
+});
+const fields = {fLat:'lat', fLon:'lon', fElev:'elev', fCeil:'ceil', fAN:'aN', fAA:'aA', fCN:'cN', fCA:'cA', fWC:'windC', fWN:'windN', fGC:'gustC', fGN:'gustN', fMet:'metar', fSrc:'src', fVid:'video', fImg:'imagery', fZone:'zoneNm', fGkey:'gkey'};
+for (const [id, key] of Object.entries(fields)) $(id).value = cfg[key];
+$('fSave').onclick = () => {
+  const next = {...cfg};
+  for (const [id, key] of Object.entries(fields)) {
+    const v = $(id).value.trim();
+    if (typeof DEF[key] === 'string') next[key] = key === 'metar' ? v.toUpperCase() : v;
+    else if (v !== '' && isFinite(+v)) next[key] = +v;
+  }
+  if (!(Math.abs(next.lat) <= 89) || !(Math.abs(next.lon) <= 180)) { $('fMsg').textContent = 'Latitude must be within ±89 and longitude within ±180.'; return; }
+  $('fMsg').textContent = '';
+  const prevImg = cfg.imagery, prevKey = cfg.gkey;
+  if (!(next.zoneNm > 0 && next.zoneNm <= 5)) next.zoneNm = DEF.zoneNm;
+  const moved = next.lat !== cfg.lat || next.lon !== cfg.lon, metChanged = next.metar !== cfg.metar, srcChanged = next.src !== cfg.src;
+  cfg = next; store.set('deckCfg', cfg); faceKey = ''; sun = null; gen++;
+  if (srcChanged) { localSeen = false; localLost = false; feedUrl = null; trails.clear(); lastFileNow = 0; lastMsgs = -1; nextProbe = 0; if (everLive) { mode = 'lost'; fails = 0; } }
+  if (moved) { trails.clear(); wx = null; air = null; aspace = null; aspaceVer++; loadWx(); loadAir(); loadAirspace(); if (isNet()) { planes = []; trails.clear(); } if (G3.viewer) { G3.gridCells = null; G3.ds.grid.entities.removeAll(); loadGrid(); resetCam(); } }
+  if (G3.viewer) { if (prevImg !== cfg.imagery) setImagery(); if (prevKey !== cfg.gkey) setGoogle(); rebuild3DStatic(); }
+  if (metChanged) { metar = null; loadMetar(); }
+  recompute(); camRender(); render(); poll();
+};
+setInterval(() => {
+  const d = new Date();
+  $('clk').textContent = d.toISOString().slice(11, 19) + ' UTC · ' + d.toLocaleTimeString([], {hour: '2-digit', minute: '2-digit'});
+}, 1000);
+
+// read-only hooks for diagnostics/tests
+window.__deck = {get aspace() { return aspace; }, get aspaceErr() { return aspaceErr; }, get grid() { return G3.gridCells; }, get mode() { return mode; }, get planes() { return planes; }, get g3() { return G3; }, rebuild3D: () => rebuild3DStatic()};
+
+// ===================================================================== start
+resize(); renderManual(); setRange(rangeIx);
+{ const v0 = store.get('deckView'); if (v0 === 'cam' || v0 === '3d') setView(v0); }
+(async function loop() { try { await poll(); } catch (e) { console.error(e); } setTimeout(loop, 1000); })();
+loadWx(); loadMetar(); loadKp(); loadAir(); loadAirspace();
+requestAnimationFrame(draw);
+}
+</script>
+</body>
+</html>
