@@ -96,7 +96,7 @@ def _opensky(lat, lon, nm):
     for s in j.get("states") or []:
         if len(s) < 17 or s[5] is None or s[6] is None:
             continue
-        a = {"hex": s[0], "flight": (s[1] or "").strip(), "lon": s[5], "lat": s[6], "seen_pos": max(0, t - (s[3] or t))}
+        a = {"hex": s[0], "flight": (s[1] or "").strip(), "lon": s[5], "lat": s[6], "seen_pos": max(0, time.time() - (s[3] or s[4] or t))}
         if s[8]:
             a["alt_baro"] = "ground"
         elif s[7] is not None:
@@ -116,7 +116,7 @@ def _opensky(lat, lon, nm):
 
 
 # (name, fetcher, seconds to reuse a good answer, seconds to back off after a failure)
-SOURCES = [("adsb.lol", _adsblol, 4, 30), ("OpenSky", _opensky, 20, 120)]
+SOURCES = [("adsb.lol", _adsblol, 10, 30), ("OpenSky", _opensky, 45, 120)]
 
 
 def traffic(lat, lon, nm):

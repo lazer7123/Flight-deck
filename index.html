@@ -383,7 +383,7 @@ async function directOpenSky() {
   const j = await getJSON('https://opensky-network.org/api/states/all?' + q, 9000);
   const t = Number(j && j.time) || Date.now() / 1000, CAT = {2: 'A1', 3: 'A2', 4: 'A3', 5: 'A4', 6: 'A5', 7: 'A6', 8: 'A7', 9: 'B1', 10: 'B2', 11: 'B3', 12: 'B4', 14: 'B6'};
   const aircraft = (j && Array.isArray(j.states) ? j.states : []).filter(s => s.length >= 17 && s[5] != null && s[6] != null).map(s => {
-    const a = {hex: s[0], flight: String(s[1] || '').trim(), lon: s[5], lat: s[6], seen_pos: Math.max(0, t - (s[3] || t))};
+    const a = {hex: s[0], flight: String(s[1] || '').trim(), lon: s[5], lat: s[6], seen_pos: Math.max(0, Date.now() / 1000 - (s[3] || s[4] || t))};
     if (s[8]) a.alt_baro = 'ground'; else if (s[7] != null) a.alt_baro = Math.round(s[7] * 3.28084);
     if (s[13] != null) a.alt_geom = Math.round(s[13] * 3.28084);
     if (s[9] != null) a.gs = s[9] * 1.94384;
@@ -400,11 +400,12 @@ async function netTraffic() {
     catch (e) { if (!/HTTP 40[45]/.test(e.message)) throw e; netDirect = true; }   // no serve.py here
   }
   const now = Date.now(), key = cfg.lat.toFixed(3) + ',' + cfg.lon.toFixed(3);
-  if (netCache && netCache.key === key && now < netCache.until) return netCache.j;
-  for (const [name, ttl, backoff, fn] of [['adsb.lol', 5000, 30000, directAdsbLol], ['OpenSky', 20000, 120000, directOpenSky]]) {
-    if ((netBlock[name] || 0) > now) continue;
-    try { const j = await fn(); netCache = {key, until: now + ttl, j}; return j; }
-    catch (e) { netBlock[name] = now + backoff; }
+  if (netCache && netCache.key === key && (now < netCache.until || document.hidden)) return netCache.j;   // free APIs: go easy on quotas
+  for (const [name, ttl, backoff, fn] of [['adsb.lol', 15000, 30000, directAdsbLol], ['OpenSky', 45000, 120000, directOpenSky]]) {
+    const b = netBlock[name] || {until: 0, n: 0};
+    if (b.until > now) continue;
+    try { const j = await fn(); netBlock[name] = {until: 0, n: 0}; netCache = {key, until: now + ttl, j}; return j; }
+    catch (e) { b.n++; b.until = now + Math.min(15 * 60000, backoff * 2 ** (b.n - 1)); netBlock[name] = b; }   // exponential back-off
   }
   throw new Error('no internet traffic source reachable');
 }
@@ -475,7 +476,7 @@ function trafficHealth() {
   const now = Date.now();
   if (mode === 'none') return {st:'unk', msg: cfg.src ? 'ADS-B feed not answering' : 'No ADS-B receiver connected'};
   if (mode === 'lost') return {st:'caution', msg:`ADS-B feed lost ${r0((now - lastAdvance) / 1000)} s ago`};
-  if (mode === 'live' && now - lastAdvance > (isNet() ? 35000 : 10000)) return {st:'caution', msg:`ADS-B data stale ${r0((now - lastAdvance) / 1000)} s`};
+  if (mode === 'live' && now - lastAdvance > (isNet() ? 75000 : 10000)) return {st:'caution', msg:`ADS-B data stale ${r0((now - lastAdvance) / 1000)} s`};
   if (mode === 'live' && lastMsgs >= 0 && now - msgsAt > 60000) return {st:'caution', msg:'Receiver hearing nothing — check antenna / SDR'};
   return null;
 }
@@ -698,7 +699,7 @@ function render() {
   // strips: anything in view plus every caution/alert aircraft
   const span = RANGES[rangeIx] * 1.5;
   const near = planes.filter(p => p.dist <= span || p.lvl !== 'normal').sort((a, b) => a.dist - b.dist);
-  $('trafNote').textContent = mode === 'live' || mode === 'lost' ? `${planes.length} tracked` : '';
+  $('trafNote').textContent = mode === 'live' || mode === 'lost' ? `${planes.length} tracked${isNet() ? ' · data: ' + feedSource + (feedSource === 'adsb.lol' ? ' (ODbL)' : '') : ''}` : '';
   if (!stripHold) setHTML($('strips'), near.length ? near.map(p => `
     <div class="strip lv-${p.lvl}${p.id === sel ? ' sel' : ''}${p.age > 10 ? ' old' : ''}" data-id="${esc(p.id)}"><i></i>
       <div><b>${esc(p.cs)}</b><span>${esc(KIND_NAME[kindOf(p)] + (p.type ? ' · ' + p.type : ''))} · ${r0(p.gs)} kt ${trend(p)}</span></div>
@@ -1334,7 +1335,7 @@ $('fSave').onclick = () => {
   const next = {...cfg};
   for (const [id, key] of Object.entries(fields)) {
     const v = $(id).value.trim();
-    if (typeof DEF[key] === 'string') next[key] = key === 'metar' ? v.toUpperCase() : v;
+    if (typeof DEF[key] === 'string') next[key] = key === 'metar' ? v.toUpperCase() : key === 'src' && /^internet$/i.test(v) ? '' : v;
     else if (v !== '' && isFinite(+v)) next[key] = +v;
   }
   if (!(Math.abs(next.lat) <= 89) || !(Math.abs(next.lon) <= 180)) { $('fMsg').textContent = 'Latitude must be within ±89 and longitude within ±180.'; return; }
